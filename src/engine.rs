@@ -3,10 +3,12 @@ use mupdf::pdf::{
     PdfAnnotation, PdfAnnotationType, PdfDocument, PdfObject, PdfPage, PdfWriteOptions,
 };
 use mupdf::color::AnnotationColor;
-use mupdf::{Colorspace, Matrix, Point, Quad, TextPageFlags};
+use crate::mark::{Kind, Mark, P, distance};
+use mupdf::{Buffer, Colorspace, DestinationKind, Matrix, Point, Quad, Rect, TextPageFlags};
 use std::error::Error;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -34,6 +36,24 @@ struct Stamp {
     modified: SystemTime,
 }
 
+impl Stamp {
+    /// Forme texte, à garder hors du processus de rendu (qui s'arrête en veille).
+    fn key(&self) -> String {
+        let t = self.modified.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        format!("{}:{}:{}", self.ino, self.len, t.as_nanos())
+    }
+}
+
+/// De quoi annuler une modification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Undo {
+    /// État du fichier juste avant, puis juste après la modification.
+    pub before: String,
+    pub after: String,
+    /// Longueur du fichier juste avant.
+    pub len: u64,
+}
+
 fn stamp(path: &Path) -> Res<Stamp> {
     let m = fs::metadata(path)?;
     Ok(Stamp { ino: m.ino(), len: m.len(), modified: m.modified()? })
@@ -42,10 +62,21 @@ fn stamp(path: &Path) -> Res<Stamp> {
 /// Un résultat de recherche : un rectangle par ligne touchée.
 pub type Hit = Vec<[f32; 4]>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub rect: [f32; 4],
+    pub page: u32,
+    /// Hauteur visée dans la page, en points.
+    pub top: f32,
+    pub uri: String,
+}
+
 pub struct Engine {
     path: PathBuf,
     doc: PdfDocument,
     stamp: Stamp,
+    /// Texte de la dernière page sélectionnée.
+    text: Option<(i32, Lines)>,
 }
 
 pub struct Bitmap {
@@ -72,7 +103,7 @@ impl Engine {
         if doc.needs_password()? {
             return Err("PDF protégé par mot de passe : non géré par ce prototype".into());
         }
-        Ok(Self { path, doc, stamp })
+        Ok(Self { path, doc, stamp, text: None })
     }
 
     pub fn page_count(&self) -> Res<usize> {
@@ -179,63 +210,159 @@ impl Engine {
         Ok(hits)
     }
 
-    /// Y a-t-il un surlignage à cet endroit ?
-    pub fn has_highlight(&self, page: i32, at: (f32, f32)) -> Res<bool> {
-        Ok(find_highlight(&self.doc.load_pdf_page(page)?, at)?.is_some())
+    /// Texte entre deux points, élargi au mot ou à la ligne si demandé.
+    pub fn selection(
+        &mut self,
+        page: i32,
+        a: (f32, f32),
+        b: (f32, f32),
+        unit: Unit,
+    ) -> Res<Option<Selection>> {
+        // Relire le texte à chaque mouvement de souris serait trop lent.
+        if self.text.as_ref().is_none_or(|t| t.0 != page) {
+            self.text = Some((page, read_lines(&self.doc, page)?));
+        }
+        let lines = &self.text.as_ref().ok_or("texte absent")?.1;
+        let o = self.doc.load_page(page)?.bounds()?;
+        let at = |p: (f32, f32)| (p.0 + o.x0, p.1 + o.y0);
+        let Some((start, end)) = span(lines, at(a), at(b), unit) else { return Ok(None) };
+        let middle = |p: Place| {
+            let [x0, y0, x1, y1] = extent(&lines[p.0][p.1].1);
+            ((x0 + x1) / 2.0 - o.x0, (y0 + y1) / 2.0 - o.y0)
+        };
+        let (from, to) = if unit == Unit::Char { (a, b) } else { (middle(start), middle(end)) };
+        let mut text = String::new();
+        let mut rects = vec![];
+        for l in pieces(lines, (start, end)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.extend(l.iter().map(|c| c.0));
+            let (f, g) = (extent(&l[0].1), extent(&l[l.len() - 1].1));
+            rects.push([
+                f[0].min(g[0]) - o.x0,
+                f[1].min(g[1]) - o.y0,
+                f[2].max(g[2]) - o.x0,
+                f[3].max(g[3]) - o.y0,
+            ]);
+        }
+        Ok(Some(Selection { text, rects, from, to }))
     }
 
-    /// Surligne le texte entre deux points (en points PDF depuis le coin haut gauche).
+    /// Liens d'une page. Une adresse vide désigne un lien vers une autre page.
+    pub fn links(&self, page: i32) -> Res<Vec<Link>> {
+        let p = self.doc.load_page(page)?;
+        let o = p.bounds()?;
+        Ok(p.links()?
+            .map(|l| {
+                let b = l.bounds;
+                let rect = [b.x0 - o.x0, b.y0 - o.y0, b.x1 - o.x0, b.y1 - o.y0];
+                match l.dest {
+                    None => Link { rect, page: 0, top: 0.0, uri: l.uri },
+                    Some(d) => {
+                        let top = match d.kind {
+                            DestinationKind::XYZ { top, .. } | DestinationKind::FitH { top } => top,
+                            DestinationKind::FitR { top, .. } => Some(top),
+                            _ => None,
+                        };
+                        let top = top.unwrap_or(0.0).max(0.0);
+                        Link { rect, page: d.loc.page_number, top, uri: String::new() }
+                    }
+                }
+            })
+            .collect())
+    }
+
+    /// Annotation à cet endroit : 0 aucune, 1 surlignage, 2 dessin, 3 texte.
+    pub fn mark_at(&self, page: i32, at: P) -> Res<u8> {
+        let p = self.doc.load_pdf_page(page)?;
+        Ok(match touched(&p, &[at], REACH)?.last().map(|a| a.r#type()).transpose()? {
+            None => 0,
+            Some(PdfAnnotationType::Ink) => 2,
+            Some(PdfAnnotationType::FreeText) => 3,
+            Some(_) => 1,
+        })
+    }
+
+    /// Ajoute des annotations à une page, en un seul enregistrement.
     ///
-    /// `id` est inscrit dans l'annotation : rejouer le même surlignage ne fait rien.
-    pub fn highlight(
-        &mut self,
-        id: &str,
-        page: i32,
-        from: (f32, f32),
-        to: (f32, f32),
-        rgb: u32,
-    ) -> Res<usize> {
+    /// L'identifiant est inscrit dans chacune : rejouer la même ne fait rien.
+    pub fn add_marks(&mut self, page: i32, marks: &[Mark]) -> Res<Option<Undo>> {
         self.check_unchanged()?;
+        let mut known = vec![];
         for a in self.doc.load_pdf_page(page)?.annotations() {
-            if let Some(name) = a.object().get_dict("NM")? {
-                if name.as_string().is_ok_and(|n| n == id) {
-                    return Ok(0);
+            known.extend(name(&a)?);
+        }
+        let marks: Vec<&Mark> = marks.iter().filter(|m| !known.contains(&m.id)).collect();
+        if marks.is_empty() {
+            return Ok(None);
+        }
+        // Zone de texte à surligner, et fond sombre ou clair, avant toute modification.
+        let mut areas = vec![];
+        for m in &marks {
+            let quads = match &m.kind {
+                Kind::Highlight { from, to } => select(&self.doc, page, *from, *to)?,
+                Kind::Ink { points, marker: true, .. } => vec![around(points)],
+                _ => vec![],
+            };
+            if quads.is_empty() && matches!(m.kind, Kind::Highlight { .. }) {
+                return refuse("aucun texte à cet endroit");
+            }
+            let dark = !quads.is_empty() && is_dark(&self.doc, page, &quads)?;
+            areas.push((quads, dark));
+        }
+        let o = self.doc.load_page(page)?.bounds()?;
+        self.edit(page, |p| {
+            let count = marks.len() as isize;
+            for (m, (quads, dark)) in marks.iter().zip(areas) {
+                write_mark(p, m, quads, dark, (o.x0, o.y0))?;
+            }
+            Ok(count)
+        })
+        .map(Some)
+    }
+
+    /// Supprime l'annotation la plus récente à cet endroit, y compris celles d'Edge.
+    pub fn delete_at(&mut self, page: i32, at: P) -> Res<Undo> {
+        self.check_unchanged()?;
+        self.edit(page, |p| {
+            let Some(a) = touched(p, &[at], REACH)?.pop() else {
+                return refuse("aucune annotation à cet endroit");
+            };
+            p.delete_annotation(a)?;
+            Ok(-1)
+        })
+    }
+
+    /// Supprime une annotation que l'on vient d'ajouter.
+    pub fn delete_id(&mut self, page: i32, id: &str) -> Res<Undo> {
+        self.check_unchanged()?;
+        self.edit(page, |p| {
+            for a in p.annotations() {
+                if name(&a)?.as_deref() == Some(id) {
+                    p.delete_annotation(a)?;
+                    return Ok(-1);
                 }
             }
-        }
-        let quads = select(&self.doc, page, from, to)?;
-        if quads.is_empty() {
-            return refuse("aucun texte à cet endroit");
-        }
-        let dark = is_dark(&self.doc, page, &quads)?;
-        let lines = quads.len();
-        self.edit(page, 1, |p| {
-            let mut a = p.add_highlight_annotation(quads)?;
-            let c = |shift: u32| (rgb >> shift & 0xff) as f32 / 255.0;
-            a.set_color(AnnotationColor::Rgb { red: c(16), green: c(8), blue: c(0) })?;
-            a.object().dict_put("NM", PdfObject::new_string(id)?)?;
-            if dark {
-                a.set_opacity(0.4)?;
-            }
-            a.update()?;
-            p.update()?;
-            if dark {
-                lighten(&a.object())?;
-            }
-            Ok(())
-        })?;
-        Ok(lines)
+            refuse("annotation introuvable")
+        })
     }
 
-    /// Supprime le surlignage situé à cet endroit, y compris ceux faits avec Edge.
-    pub fn delete_highlight(&mut self, page: i32, at: (f32, f32)) -> Res<()> {
+    /// Gomme : supprime tout ce que touche le trajet. `None` : rien touché, fichier intact.
+    pub fn erase(&mut self, page: i32, path: &[P], radius: f32) -> Res<Option<Undo>> {
+        if touched(&self.doc.load_pdf_page(page)?, path, radius)?.is_empty() {
+            return Ok(None);
+        }
         self.check_unchanged()?;
-        self.edit(page, -1, |p| {
-            let Some(a) = find_highlight(p, at)? else {
-                return refuse("aucun surlignage à cet endroit");
-            };
-            Ok(p.delete_annotation(a)?)
+        self.edit(page, |p| {
+            let hit = touched(p, path, radius)?;
+            let count = hit.len() as isize;
+            for a in hit {
+                p.delete_annotation(a)?;
+            }
+            Ok(-count)
         })
+        .map(Some)
     }
 
     fn check_unchanged(&self) -> Res<()> {
@@ -245,31 +372,27 @@ impl Engine {
         Ok(())
     }
 
-    /// Modifie une page et enregistre, en vérifiant le nombre d'annotations obtenu.
+    /// Modifie une page et enregistre. `f` renvoie le nombre d'annotations ajoutées
+    /// (ou retirées, en négatif), vérifié ensuite dans le fichier obtenu.
     ///
     /// Le fichier d'origine n'est jamais modifié sur place : copie temporaire,
     /// ajout incrémental, relecture de contrôle, fsync, puis renommage atomique.
-    fn edit(&mut self, page: i32, delta: isize, f: impl FnOnce(&mut PdfPage) -> Res<()>) -> Res<()> {
+    fn edit(&mut self, page: i32, f: impl FnOnce(&mut PdfPage) -> Res<isize>) -> Res<Undo> {
         backup(&self.path)?;
-        let dir = self.path.parent().ok_or("dossier introuvable")?;
-        let tmp = tempfile::Builder::new()
-            .prefix(&format!("{TMP_PREFIX}{}-", std::process::id()))
-            .suffix(".pdf")
-            .tempfile_in(dir)?;
-        fs::copy(&self.path, tmp.path())?;
+        let tmp = self.temp_copy()?;
 
-        let before = {
+        let (before, delta) = {
             let doc = PdfDocument::open(utf8(tmp.path())?)?;
             if !doc.can_be_saved_incrementally() {
                 return refuse("ce PDF ne permet pas l'enregistrement incrémental");
             }
             let before = annotation_count(&doc, page)?;
             let mut p = doc.load_pdf_page(page)?;
-            f(&mut p)?;
+            let delta = f(&mut p)?;
             let mut opt = PdfWriteOptions::default();
             opt.set_incremental(true);
             doc.save_with_options(utf8(tmp.path())?, opt)?;
-            before
+            (before, delta)
         };
 
         {
@@ -280,16 +403,71 @@ impl Engine {
                 return Err("contrôle du fichier enregistré échoué, original intact".into());
             }
         }
+        // L'ajout est fait à la fin : le début doit rester l'original, octet pour octet.
+        // C'est ce qui permet d'annuler en recoupant le fichier.
+        if !starts_with(tmp.path(), &self.path)? {
+            return Err("contrôle du fichier enregistré échoué, original intact".into());
+        }
+        let (before, len) = (self.stamp.key(), self.stamp.len);
+        self.replace_with(tmp)?;
+        Ok(Undo { before, after: self.stamp.key(), len })
+    }
+
+    /// Met la copie vérifiée à la place du fichier.
+    fn replace_with(&mut self, tmp: tempfile::NamedTempFile) -> Res<()> {
         File::open(tmp.path())?.sync_all()?;
         if stamp(&self.path)? != self.stamp {
             return Err("le fichier a changé pendant l'enregistrement, original intact".into());
         }
         tmp.persist(&self.path)?;
-        File::open(dir)?.sync_all()?;
-
+        File::open(self.path.parent().ok_or("dossier introuvable")?)?.sync_all()?;
         self.stamp = stamp(&self.path)?;
         self.doc = PdfDocument::open(utf8(&self.path)?)?;
         Ok(())
+    }
+
+    /// Revient à l'état d'avant une modification. Renvoie le nouvel état du fichier.
+    pub fn undo(&mut self, u: &Undo) -> Res<String> {
+        self.check_unchanged()?;
+        if self.stamp.key() != u.after || u.len == 0 || u.len >= self.stamp.len {
+            return refuse("le fichier a été modifié par un autre logiciel, annulation impossible");
+        }
+        let tmp = self.temp_copy()?;
+        File::options().write(true).open(tmp.path())?.set_len(u.len)?;
+        if PdfDocument::open(utf8(tmp.path())?)?.page_count()? != self.doc.page_count()? {
+            return Err("contrôle du fichier annulé échoué, fichier intact".into());
+        }
+        self.replace_with(tmp)?;
+        Ok(self.stamp.key())
+    }
+
+    /// Copie dans le même dossier, pour pouvoir la renommer de façon atomique.
+    fn temp_copy(&self) -> Res<tempfile::NamedTempFile> {
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("{TMP_PREFIX}{}-", std::process::id()))
+            .suffix(".pdf")
+            .tempfile_in(self.path.parent().ok_or("dossier introuvable")?)?;
+        fs::copy(&self.path, tmp.path())?;
+        Ok(tmp)
+    }
+}
+
+/// Le fichier `long` commence-t-il par tout le contenu de `short` ?
+fn starts_with(long: &Path, short: &Path) -> Res<bool> {
+    let (mut l, mut s) = (File::open(long)?, File::open(short)?);
+    let (mut a, mut b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    loop {
+        let n = s.read(&mut a)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        match l.read_exact(&mut b[..n]) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            r => r?,
+        }
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
     }
 }
 
@@ -326,6 +504,11 @@ fn fold(c: char) -> Vec<char> {
         .collect()
 }
 
+/// Texte sans accents ni majuscules, pour comparer.
+pub fn simplify(s: &str) -> String {
+    squeeze(s.chars().flat_map(fold)).into_iter().collect()
+}
+
 /// Réduit les suites d'espaces à une seule et enlève celles des bords.
 fn squeeze(chars: impl Iterator<Item = char>) -> Vec<char> {
     let mut out: Vec<char> = vec![];
@@ -348,27 +531,157 @@ fn extent(q: &Quad) -> [f32; 4] {
     [lo(&xs), lo(&ys), hi(&xs), hi(&ys)]
 }
 
-/// Le surlignage le plus récent sous ce point.
-fn find_highlight(page: &PdfPage, at: (f32, f32)) -> Res<Option<PdfAnnotation>> {
+/// Tolérance d'un clic, en points.
+const REACH: f32 = 3.0;
+
+fn name(a: &PdfAnnotation) -> Res<Option<String>> {
+    let Some(n) = a.object().get_dict("NM")? else { return Ok(None) };
+    Ok(n.as_string().ok().map(|n| n.to_string()))
+}
+
+/// Annotations que touche un trajet, de la plus ancienne à la plus récente.
+fn touched(page: &PdfPage, path: &[P], radius: f32) -> Res<Vec<PdfAnnotation>> {
+    use PdfAnnotationType::*;
     let o = page.bounds()?;
-    let (x, y) = (at.0 + o.x0, at.1 + o.y0);
-    let mut found = None;
+    let path: Vec<P> = path.iter().map(|p| (p.0 + o.x0, p.1 + o.y0)).collect();
+    // Geste rapide : ses points peuvent être de part et d'autre d'un surlignage.
+    let inside = |r: [f32; 4]| {
+        let corners = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])];
+        path.iter().any(|p| p.0 >= r[0] && p.0 <= r[2] && p.1 >= r[1] && p.1 <= r[3])
+            || (0..4).any(|i| crosses(&path, corners[i], corners[(i + 1) % 4], 0.0))
+    };
+    let mut found = vec![];
     for a in page.annotations() {
-        if a.r#type()? != PdfAnnotationType::Highlight {
-            continue;
-        }
-        let hit = a.quads()?.iter().any(|q| {
-            let [x0, y0, x1, y1] = extent(q);
-            x >= x0 && x <= x1 && y >= y0 && y <= y1
-        });
+        let hit = match a.r#type()? {
+            Highlight | Underline | Squiggly | StrikeOut => a.quads()?.iter().any(|q| inside(extent(q))),
+            FreeText => {
+                let b = a.bounds()?;
+                inside([b.x0, b.y0, b.x1, b.y1])
+            }
+            Ink => {
+                let near = radius + a.border_width()? / 2.0;
+                a.ink_list()?.iter().any(|stroke| {
+                    let s: Vec<P> = stroke.iter().map(|p| (p.x, p.y)).collect();
+                    let first = s.first().map(|p| (*p, *p));
+                    let segments = s.windows(2).map(|w| (w[0], w[1])).chain(first);
+                    segments.into_iter().any(|(a, b)| crosses(&path, a, b, near))
+                })
+            }
+            _ => false,
+        };
         if hit {
-            found = Some(a);
+            found.push(a);
         }
     }
     Ok(found)
 }
 
-const TMP_PREFIX: &str = ".edgelike-";
+/// Le trajet passe-t-il à moins de `near` du segment [a, b] ? Un geste rapide laisse
+/// de grands écarts entre ses points : on teste aussi les croisements.
+fn crosses(path: &[P], a: P, b: P, near: f32) -> bool {
+    let side = |p: P, q: P, r: P| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    path.iter().any(|p| distance(*p, a, b) <= near)
+        || path.windows(2).any(|w| {
+            let (p, q) = (w[0], w[1]);
+            distance(a, p, q) <= near
+                || distance(b, p, q) <= near
+                || (side(p, q, a) * side(p, q, b) < 0.0 && side(a, b, p) * side(a, b, q) < 0.0)
+        })
+}
+
+/// Rectangle autour d'un trait.
+fn around(points: &[P]) -> Quad {
+    let (lo, hi) = (f32::min, f32::max);
+    let first = points.first().copied().unwrap_or_default();
+    let r = points.iter().fold([first.0, first.1, first.0, first.1], |r, p| {
+        [lo(r[0], p.0), lo(r[1], p.1), hi(r[2], p.0), hi(r[3], p.1)]
+    });
+    let [x0, y0, x1, y1] = [r[0] - 2.0, r[1] - 2.0, r[2] + 2.0, r[3] + 2.0];
+    Quad::new(Point::new(x0, y0), Point::new(x1, y0), Point::new(x0, y1), Point::new(x1, y1))
+}
+
+fn write_mark(p: &mut PdfPage, m: &Mark, quads: Vec<Quad>, dark: bool, o: P) -> Res<()> {
+    let c = |shift: u32| (m.color >> shift & 0xff) as f32 / 255.0;
+    let color = AnnotationColor::Rgb { red: c(16), green: c(8), blue: c(0) };
+    let mut blend = None;
+    let mut a = match &m.kind {
+        Kind::Highlight { .. } => {
+            let mut a = p.add_highlight_annotation(quads)?;
+            a.set_color(color)?;
+            if dark {
+                a.set_opacity(0.4)?;
+                blend = Some("Screen");
+            }
+            a
+        }
+        Kind::Ink { points, width, marker } => {
+            let mut a = p.add_ink_annotation([points.iter().map(|q| Point::new(q.0 + o.0, q.1 + o.1))])?;
+            a.set_color(color)?;
+            a.set_border_width(*width)?;
+            if *marker {
+                a.set_opacity(if dark { 0.4 } else { 0.6 })?;
+                blend = Some(if dark { "Screen" } else { "Multiply" });
+            }
+            a
+        }
+        Kind::Text { at, size, font, text } => {
+            let (x, y) = (at.0 + o.0, at.1 + o.1);
+            let mut a = p.add_free_text_annotation(Rect::new(x, y, x + size.0, y + size.1), text)?;
+            a.set_border_width(0.0)?;
+            a.set_default_appearance("Helv", *font, Some(color))?;
+            a
+        }
+    };
+    a.object().dict_put("NM", PdfObject::new_string(&m.id)?)?;
+    a.update()?;
+    p.update()?;
+    if let Kind::Text { font, .. } = &m.kind {
+        raise_top(&a.object(), font * 0.3)?;
+    }
+    match blend {
+        Some(mode) => set_blend(&a.object(), mode),
+        None => Ok(()),
+    }
+}
+
+/// MuPDF cale le cadre d'un texte au ras des capitales : l'accent d'un « É » serait
+/// coupé. On agrandit du même montant le cadre et son emplacement dans la page.
+fn raise_top(annot: &PdfObject, by: f32) -> Res<()> {
+    let mut form = annot.try_clone()?;
+    for key in ["AP", "N"] {
+        form = form.get_dict(key)?.ok_or("apparence du texte introuvable")?;
+    }
+    // Page tournée : le haut du texte n'est pas celui du cadre.
+    let turned = match form.get_dict("Matrix")? {
+        Some(m) => (0..4).any(|i| {
+            let v = m.get_array(i).ok().flatten().and_then(|v| v.as_float().ok());
+            v.is_some_and(|v| v != if i == 0 || i == 3 { 1.0 } else { 0.0 })
+        }),
+        None => false,
+    };
+    if turned {
+        return Ok(());
+    }
+    for (object, key) in [(annot, "Rect"), (&form, "BBox")] {
+        let Some(mut r) = object.get_dict(key)? else { continue };
+        let top = r.get_array(3)?.ok_or("cadre du texte illisible")?.as_float()?;
+        r.array_put(3, PdfObject::new_real(top + by)?)?;
+    }
+    // Le dessin se limite aussi lui-même : « x y largeur hauteur re W n » au début.
+    let code = form.read_stream()?;
+    let Some(end) = code.windows(4).position(|w| w == b" re\n") else { return Ok(()) };
+    let start = code[..end].iter().rposition(|c| *c == b' ' || *c == b'\n').map_or(0, |i| i + 1);
+    let Some(height) = std::str::from_utf8(&code[start..end]).ok().and_then(|h| h.parse::<f32>().ok())
+    else {
+        return Ok(());
+    };
+    let new = [&code[..start], format!("{}", height + by).as_bytes(), &code[end..]].concat();
+    // Lettres accentuées codées sur un octet : ce n'est pas du texte UTF-8.
+    form.write_stream_buffer(&Buffer::from_bytes(&new)?)?;
+    Ok(())
+}
+
+const TMP_PREFIX: &str = ".leafstack-";
 
 /// Supprime les copies temporaires laissées par un de nos processus qui a été tué.
 fn remove_orphans(path: &Path) {
@@ -377,7 +690,7 @@ fn remove_orphans(path: &Path) {
         let name = e.file_name();
         let pid = name
             .to_str()
-            .and_then(|n| n.strip_prefix(TMP_PREFIX)?.strip_suffix(".pdf")?.split_once('-'))
+            .and_then(|n| n.strip_prefix(TMP_PREFIX).or(n.strip_prefix(".edgelike-"))?.strip_suffix(".pdf")?.split_once('-'))
             .and_then(|(pid, _)| pid.parse::<u32>().ok());
         if pid.is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
             let _ = fs::remove_file(e.path());
@@ -409,28 +722,59 @@ fn is_dark(doc: &PdfDocument, page: i32, quads: &[Quad]) -> Res<bool> {
     Ok(shades[..110].iter().sum::<u64>() * 2 > total)
 }
 
-/// MuPDF surligne en « Multiply », invisible sur du noir. « Screen » éclaircit le fond.
-fn lighten(annot: &PdfObject) -> Res<()> {
+/// « Multiply » laisse le texte noir lisible, mais ne se voit pas sur un fond noir :
+/// là, « Screen » éclaircit le fond.
+fn set_blend(annot: &PdfObject, mode: &str) -> Res<()> {
     let mut states = annot.try_clone()?;
     for key in ["AP", "N", "Resources", "ExtGState"] {
         states = states.get_dict(key)?.ok_or("apparence du surlignage introuvable")?;
     }
     for i in 0..states.dict_len()? {
         if let Some(mut state) = states.get_dict_val(i as i32)? {
-            state.dict_put("BM", PdfObject::new_name("Screen")?)?;
+            state.dict_put("BM", PdfObject::new_name(mode)?)?;
         }
     }
     Ok(())
 }
 
+/// Ancien nom du programme, pour reprendre ses données.
+const OLD_NAME: &str = "edgelike";
+
+/// Au premier lancement sous le nom Leafstack, reprend la session et les sauvegardes
+/// d'EDGELIKE, d'un seul renommage. Pas tant qu'il est ouvert : il y écrit encore.
+pub fn adopt_old_data() -> Res<()> {
+    let base = data_base()?;
+    let (old, new) = (base.join(OLD_NAME), base.join("leafstack"));
+    if new.exists() || !old.join("session.db").exists() {
+        return Ok(());
+    }
+    let is_old = |exe: PathBuf| {
+        let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        name.trim_end_matches(" (deleted)") == OLD_NAME
+    };
+    let running = fs::read_dir("/proc")?
+        .flatten()
+        .any(|p| fs::read_link(p.path().join("exe")).is_ok_and(is_old));
+    if running {
+        return Err("Ferme d'abord EDGELIKE, puis relance Leafstack : il reprendra tes onglets.".into());
+    }
+    fs::rename(&old, &new)?;
+    eprintln!("Données d'EDGELIKE reprises dans {}", new.display());
+    Ok(())
+}
+
 pub fn data_dir() -> Res<PathBuf> {
+    let dir = data_base()?.join("leafstack");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn data_base() -> Res<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .ok_or("HOME non défini")?;
-    let dir = base.join("edgelike");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
+    Ok(base)
 }
 
 /// Garde une copie de l'original avant la toute première modification.
@@ -451,34 +795,88 @@ fn backup(path: &Path) -> Res<()> {
     Ok(())
 }
 
-fn select(doc: &PdfDocument, page: i32, a: (f32, f32), b: (f32, f32)) -> Res<Vec<Quad>> {
-    let page = doc.load_page(page)?;
-    let o = page.bounds()?;
-    let text = page.to_text_page(TextPageFlags::empty())?;
-    let lines: Vec<Vec<Quad>> = text
-        .blocks()
-        .flat_map(|bl| bl.lines().map(|l| l.chars().map(|c| c.quad()).collect()).collect::<Vec<_>>())
-        .filter(|l: &Vec<Quad>| !l.is_empty())
-        .collect();
-    let (Some(p), Some(q)) = (
-        nearest(&lines, a.0 + o.x0, a.1 + o.y0),
-        nearest(&lines, b.0 + o.x0, b.1 + o.y0),
-    ) else {
-        return Ok(vec![]);
+/// Lettres d'une page, ligne par ligne.
+type Lines = Vec<Vec<(char, Quad)>>;
+
+/// Texte sélectionné, en points PDF depuis le coin haut gauche de la page.
+#[derive(Debug, PartialEq)]
+pub struct Selection {
+    pub text: String,
+    /// Un rectangle par ligne.
+    pub rects: Hit,
+    /// Deux points qui redonnent la même sélection.
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+}
+
+/// Étendue d'une sélection : lettres visées, mots ou lignes entiers.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Unit {
+    Char,
+    Word,
+    Line,
+}
+
+fn read_lines(doc: &PdfDocument, page: i32) -> Res<Lines> {
+    let text = doc.load_page(page)?.to_text_page(TextPageFlags::empty())?;
+    let mut lines = vec![];
+    for block in text.blocks() {
+        for l in block.lines() {
+            let line: Vec<_> = l.chars().map(|c| (c.char().unwrap_or(' '), c.quad())).collect();
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+    }
+    Ok(lines)
+}
+
+type Place = (usize, usize);
+
+/// Première et dernière lettre entre deux points de la page.
+fn span(lines: &Lines, a: (f32, f32), b: (f32, f32), unit: Unit) -> Option<(Place, Place)> {
+    // Le départ doit toucher du texte ; l'arrivée peut finir dans une marge.
+    let (p, q) = (nearest(lines, a.0, a.1, 20.0)?, nearest(lines, b.0, b.1, f32::MAX)?);
+    let (mut start, mut end) = if p <= q { (p, q) } else { (q, p) };
+    let inside = |c: &(char, Quad)| match unit {
+        Unit::Char => false,
+        Unit::Word => c.0.is_alphanumeric() || c.0 == '_',
+        Unit::Line => true,
     };
-    let (start, end) = if p <= q { (p, q) } else { (q, p) };
-    Ok((start.0..=end.0)
+    while start.1 > 0 && inside(&lines[start.0][start.1]) && inside(&lines[start.0][start.1 - 1]) {
+        start.1 -= 1;
+    }
+    let last = &lines[end.0];
+    while end.1 + 1 < last.len() && inside(&last[end.1]) && inside(&last[end.1 + 1]) {
+        end.1 += 1;
+    }
+    Some((start, end))
+}
+
+/// Lettres sélectionnées de chaque ligne.
+fn pieces(lines: &Lines, (start, end): (Place, Place)) -> impl Iterator<Item = &[(char, Quad)]> {
+    (start.0..=end.0).map(move |l| {
+        let first = if l == start.0 { start.1 } else { 0 };
+        let last = if l == end.0 { end.1 } else { lines[l].len() - 1 };
+        &lines[l][first..=last]
+    })
+}
+
+fn select(doc: &PdfDocument, page: i32, a: (f32, f32), b: (f32, f32)) -> Res<Vec<Quad>> {
+    let o = doc.load_page(page)?.bounds()?;
+    let lines = read_lines(doc, page)?;
+    let at = |p: (f32, f32)| (p.0 + o.x0, p.1 + o.y0);
+    let Some(span) = span(&lines, at(a), at(b), Unit::Char) else { return Ok(vec![]) };
+    Ok(pieces(&lines, span)
         .map(|l| {
-            let first = if l == start.0 { start.1 } else { 0 };
-            let last = if l == end.0 { end.1 } else { lines[l].len() - 1 };
-            let (f, g) = (&lines[l][first], &lines[l][last]);
+            let (f, g) = (&l[0].1, &l[l.len() - 1].1);
             Quad::new(f.ul.clone(), g.ur.clone(), f.ll.clone(), g.lr.clone())
         })
         .collect())
 }
 
-/// Caractère le plus proche (ligne, position), à moins de 20 points.
-fn nearest(lines: &[Vec<Quad>], x: f32, y: f32) -> Option<(usize, usize)> {
+/// Lettre la plus proche (ligne, position), à moins de `limit` points.
+fn nearest(lines: &Lines, x: f32, y: f32, limit: f32) -> Option<Place> {
     let dist = |q: &Quad| {
         let ps: [&Point; 4] = [&q.ul, &q.ur, &q.ll, &q.lr];
         let min = |f: fn(&Point) -> f32| ps.iter().map(|p| f(p)).fold(f32::MAX, f32::min);
@@ -490,9 +888,9 @@ fn nearest(lines: &[Vec<Quad>], x: f32, y: f32) -> Option<(usize, usize)> {
     lines
         .iter()
         .enumerate()
-        .flat_map(|(i, l)| l.iter().enumerate().map(move |(j, q)| ((i, j), q)))
+        .flat_map(|(i, l)| l.iter().enumerate().map(move |(j, c)| ((i, j), &c.1)))
         .map(|(k, q)| (k, dist(q)))
-        .filter(|(_, d)| *d < 20.0)
+        .filter(|(_, d)| *d < limit)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(k, _)| k)
 }

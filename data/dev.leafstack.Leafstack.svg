@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="fond" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d4a4a"/>
+      <stop offset="1" stop-color="#0f2a2c"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#fond)"/>
+  <!-- Une pile de feuilles : deux coins opposés ronds, comme une feuille d'arbre. -->
+  <path d="M50 24H98A6 6 0 0 1 104 30V62A26 26 0 0 1 78 88H56A6 6 0 0 1 50 82Z" fill="#3f8f7a"/>
+  <path d="M37 32H85A6 6 0 0 1 91 38V70A26 26 0 0 1 65 96H43A6 6 0 0 1 37 90Z" fill="#8fc9ae"/>
+  <path d="M50 40H72A6 6 0 0 1 78 46V78A26 26 0 0 1 52 104H30A6 6 0 0 1 24 98V66A26 26 0 0 1 50 40Z" fill="#f6f2e8"/>
+  <path d="M35 93L66 53" stroke="#ffd033" stroke-width="9" stroke-linecap="round"/>
+</svg>

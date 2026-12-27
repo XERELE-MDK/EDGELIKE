@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Importe dans EDGELIKE les PDF ouverts dans Microsoft Edge.
+"""Importe dans Leafstack les PDF ouverts dans Microsoft Edge.
 
 Lit le profil Edge sans rien y modifier : le fichier de session (fenêtres
 ouvertes, groupes, vue split) et, pour les espaces de travail fermés, les
@@ -264,14 +264,14 @@ def main():
     args = ap.parse_args()
 
     found = collect(args.profil)
-    exe = Path.home() / ".local/bin/edgelike"
+    exe = Path.home() / ".local/bin/leafstack"
     if not exe.exists():
-        exe = Path(__file__).resolve().parent.parent / "target/release/edgelike"
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "edgelike"
+        exe = Path(__file__).resolve().parent.parent / "target/release/leafstack"
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "leafstack"
     if not args.essai:
-        running = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "edgelike"], capture_output=True)
+        running = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "leafstack"], capture_output=True)
         if running.returncode == 0:
-            sys.exit("Ferme EDGELIKE avant l'import : il réécrirait sa session par-dessus.")
+            sys.exit("Ferme Leafstack avant l'import : il réécrirait sa session par-dessus.")
         subprocess.run([exe, "--init"], check=True)
         shutil.copy2(data / "session.db", data / time.strftime("session-avant-import-%Y%m%d-%H%M%S.db"))
     has_db = (data / "session.db").exists()
@@ -297,7 +297,7 @@ def main():
     first_workspace = None
     for name, tabs in found:
         if name in existing:
-            print(f"{name:<18} déjà présent dans EDGELIKE, laissé tel quel")
+            print(f"{name:<18} déjà présent dans Leafstack, laissé tel quel")
             continue
         if not any(pdf_path(t["url"]) for t in tabs):
             print(f"{name:<18}{len(tabs):>8}   aucun PDF, ignoré")
@@ -323,7 +323,7 @@ def main():
                 if key not in groups:
                     groups[key] = add("tab_group", ws, title or "Groupe", COLORS.get(color, 7), int(collapsed))
                 gid = groups[key]
-            tid = add("tab", ws, gid, None, real, 0, 0.0, 0.0)
+            tid = add("tab", ws, gid, None, real, 0, 0.0, 0.0, 0)
             ws_row[3] = ws_row[3] or tid
             count += 1
             if t["split"]:
@@ -331,6 +331,7 @@ def main():
         for pair in pairs.values():
             if len(pair) == 2:
                 pair[0][4], pair[1][4] = pair[1][1], pair[0][1]
+                pair[1][-1] = 1  # moitié droite
         print(f"{name:<18}{len(tabs):>8}{count:>10}{other:>9}{double:>10}{missing:>9}   {len(groups)} groupes")
 
     if args.essai or not rows:

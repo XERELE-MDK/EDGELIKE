@@ -1,14 +1,14 @@
 [Desktop Entry]
 Type=Application
-Name=EDGELIKE
+Name=Leafstack
 GenericName=PDF Reader
 GenericName[fr]=Lecteur de PDF
 Comment=Lightweight PDF reader with vertical tabs, groups and workspaces
 Comment[fr]=Lecteur de PDF léger avec onglets verticaux, groupes et workspaces
 Exec="@BIN@" %F
-Icon=dev.edgelike.Lecteur
+Icon=dev.leafstack.Leafstack
 Terminal=false
 Categories=Office;Viewer;
 MimeType=application/pdf;
 Keywords=pdf;
-StartupWMClass=dev.edgelike.Lecteur
+StartupWMClass=dev.leafstack.Leafstack

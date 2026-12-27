@@ -25,9 +25,9 @@ impl SearchBar {
         let icon = |name: &str, tip: &str| {
             gtk4::Button::builder().icon_name(name).tooltip_text(tip).has_frame(false).build()
         };
-        let prev = icon("go-up-symbolic", "Précédent (Maj+Entrée)");
-        let next = icon("go-down-symbolic", "Suivant (Entrée)");
-        let close = icon("window-close-symbolic", "Fermer (Échap)");
+        let prev = icon("leafstack-up-symbolic", "Précédent (Maj+Entrée)");
+        let next = icon("leafstack-down-symbolic", "Suivant (Entrée)");
+        let close = icon("leafstack-close-symbolic", "Fermer (Échap)");
         let root = gtk4::Box::builder().spacing(6).css_classes(["toc"]).visible(false).build();
         root.append(&entry);
         root.append(&count);
@@ -89,6 +89,12 @@ impl SearchBar {
             view.search(&self.entry.text());
         }
         self.show_count();
+    }
+
+    /// Cherche un texte venu de la page.
+    pub fn find(&self, view: &PageView, text: &str) {
+        self.entry.set_text(text);
+        self.open(view);
     }
 
     pub fn hide(&self) {

@@ -11,20 +11,23 @@ pub const GROUPS: [u32; 11] = [
 const CUSTOM: usize = 1 << 24;
 
 const BACKGROUNDS: [u32; 6] = [0x1e1f22, 0x12201f, 0x1a1b2e, 0x2a1a24, 0xf4ecd8, 0xfafafa];
+const READERS: [u32; 6] = [0x000000, 0x3b3b3b, 0x525659, 0x9a9a9a, 0xe4e4e4, 0xf4ecd8];
 const ACCENTS: [u32; 6] = [0xe0504a, 0xea8a3a, 0x3fa66a, 0x2f9aa0, 0x4a7fe0, 0xa066d8];
-const MARKERS: [u32; 6] = [0xffd933, 0x7be07b, 0x6cc8ff, 0xff8fc7, 0xffa54d, 0xc9a0ff];
+pub const MARKERS: [u32; 6] = [0xffd933, 0x7be07b, 0x6cc8ff, 0xff8fc7, 0xffa54d, 0xc9a0ff];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Colors {
     /// `None` : suivre le thème du système.
     pub background: Option<u32>,
+    /// Fond derrière les pages ; `None` : comme la fenêtre.
+    pub reader: Option<u32>,
     pub accent: u32,
     pub marker: u32,
 }
 
 impl Default for Colors {
     fn default() -> Self {
-        Self { background: None, accent: ACCENTS[0], marker: MARKERS[0] }
+        Self { background: None, reader: None, accent: ACCENTS[0], marker: MARKERS[0] }
     }
 }
 
@@ -57,16 +60,20 @@ pub fn css(c: &Colors, groups: impl Iterator<Item = usize>) -> String {
     let accent = c.accent;
     let mut css = format!(
         ".tab.active {{ background: alpha(#{accent:06x}, .45); }}
-         .pane.focused {{ border-top-color: #{accent:06x}; }}\n"
+         .pane.focused .pane-bar {{ border-bottom-color: #{accent:06x}; }}\n"
     );
     if let Some(bg) = c.background {
         let fg = text_on(bg);
         css += &format!(
-            "window.edgelike, .edgelike headerbar, .edgelike .sidebar-tabs, .edgelike popover > contents,
-             .edgelike popover > arrow {{ background-color: #{bg:06x}; background-image: none; color: {fg}; }}
-             .edgelike entry {{ background-color: alpha({fg}, .1); color: {fg}; }}
-             .edgelike button:not(.swatch):not(.pill) {{ color: {fg}; }}\n"
+            "window.leafstack, .leafstack headerbar, .leafstack .sidebar-tabs, .leafstack popover > contents,
+             .leafstack popover > arrow, .leafstack .tool-options {{ background-color: #{bg:06x}; background-image: none; color: {fg}; }}
+             .leafstack entry {{ background-color: alpha({fg}, .1); color: {fg}; }}
+             .leafstack button:not(.swatch):not(.pill) {{ color: {fg}; }}\n"
         );
+    }
+    if let Some(bg) = c.reader {
+        let fg = text_on(bg);
+        css += &format!(".leafstack .reader {{ background-color: #{bg:06x}; color: {fg}; }}\n");
     }
     let mut all: Vec<usize> = groups.collect();
     all.sort_unstable();
@@ -74,8 +81,8 @@ pub fn css(c: &Colors, groups: impl Iterator<Item = usize>) -> String {
     for g in all {
         let rgb = group_rgb(g);
         css += &format!(
-            ".edgelike .pill.g{g} {{ background: #{rgb:06x}; color: {}; }}
-             .edgelike .group-body.g{g} {{ border-left-color: #{rgb:06x}; }}\n",
+            ".leafstack .pill.g{g} {{ background: #{rgb:06x}; color: {}; }}
+             .leafstack .group-body.g{g} {{ border-left-color: #{rgb:06x}; }}\n",
             text_on(rgb)
         );
     }
@@ -111,7 +118,7 @@ pub fn swatches(
         row.append(&swatch(rgb, true));
     }
     let more = gtk4::Button::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name("leafstack-plus-symbolic")
         .tooltip_text("Autre couleur…")
         .has_frame(false)
         .css_classes(["mini"])
@@ -134,7 +141,7 @@ pub fn swatches(
     row
 }
 
-fn swatch(rgb: u32, chosen: bool) -> gtk4::Button {
+pub fn swatch(rgb: u32, chosen: bool) -> gtk4::Button {
     let dot = gtk4::DrawingArea::builder().content_width(20).content_height(20).build();
     dot.set_draw_func(move |_, cr, w, h| {
         let (x, y) = (w as f64 / 2.0, h as f64 / 2.0);
@@ -209,7 +216,7 @@ fn fill(app: &Rc<App>, content: &gtk4::Box) {
     content.append(&swatches(&app.win, &MARKERS, Some(now.marker), change(|c, v| c.marker = v)));
     title("Onglet actif");
     content.append(&swatches(&app.win, &ACCENTS, Some(now.accent), change(|c, v| c.accent = v)));
-    title("Fond de la fenêtre");
+    title("Fenêtre et barres");
     content.append(&swatches(
         &app.win,
         &BACKGROUNDS,
@@ -219,6 +226,19 @@ fn fill(app: &Rc<App>, content: &gtk4::Box) {
     if now.background.is_some() {
         let b = text("Fond du thème du système");
         let f = change(|c, _| c.background = None);
+        b.connect_clicked(move |_| f(0));
+        content.append(&b);
+    }
+    title("Fond derrière les PDF");
+    content.append(&swatches(
+        &app.win,
+        &READERS,
+        now.reader,
+        change(|c, v| c.reader = Some(v)),
+    ));
+    if now.reader.is_some() {
+        let b = text("Comme la fenêtre");
+        let f = change(|c, _| c.reader = None);
         b.connect_clicked(move |_| f(0));
         content.append(&b);
     }

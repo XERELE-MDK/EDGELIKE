@@ -1,11 +1,11 @@
 [package]
-name = "edgelike"
+name = "leafstack"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
-gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4 = { version = "0.11", features = ["v4_14"] }
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts"] }
 tempfile = "3"
 async-channel = "2"

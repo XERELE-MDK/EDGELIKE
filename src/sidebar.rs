@@ -8,8 +8,13 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-const NARROW: i32 = 48;
+/// Mesures d'Edge : barre de 42 px, onglets carrés de 32, groupes carrés de 24.
+const NARROW: i32 = 42;
+/// Largeur ouverte au départ, puis limites quand on la règle à la souris.
 const WIDE: i32 = 250;
+const LIMITS: (i32, i32) = (190, 700);
+/// Bord droit sensible, en pixels.
+const EDGE: f64 = 7.0;
 
 pub struct Sidebar {
     pub root: gtk4::Overlay,
@@ -21,10 +26,19 @@ pub struct Sidebar {
     pin: gtk4::ToggleButton,
     /// Éléments visibles seulement quand la barre est ouverte.
     wide_only: RefCell<Vec<gtk4::Widget>>,
+    /// Icône PDF pour un écran normal, puis pour un écran haute densité.
+    pdf_icon: [Option<gdk::Texture>; 2],
     rows: RefCell<HashMap<i64, gtk4::Widget>>,
     wide: Cell<bool>,
     menu_open: Cell<bool>,
     dragging: Cell<bool>,
+    /// Barre ouverte depuis un moment : les croix sont actives. Avant, la souris qui
+    /// arrive sur une icône de la barre étroite fermerait le PDF au lieu de l'ouvrir.
+    settled: Cell<bool>,
+    /// Numéro de la dernière entrée de la souris dans la barre.
+    visit: Cell<u32>,
+    /// Largeur choisie pour la barre ouverte.
+    size: Cell<i32>,
     edit: Cell<Option<i64>>,
     /// Contenu affiché : inutile de tout reconstruire pour un simple changement d'onglet.
     drawn: RefCell<String>,
@@ -57,20 +71,23 @@ fn text_button(text: &str) -> gtk4::Button {
 impl Sidebar {
     pub fn new(content: &impl IsA<gtk4::Widget>) -> Self {
         load_css();
-        let list = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        list.add_css_class("sidebar-list");
         let scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
+            // Défile à la molette et au pavé tactile, sans barre visible.
+            .vscrollbar_policy(gtk4::PolicyType::External)
             .vexpand(true)
             .child(&list)
             .build();
         let pin = gtk4::ToggleButton::builder()
-            .icon_name("window-pin-symbolic")
+            .icon_name("leafstack-pin-symbolic")
             .tooltip_text("Garder la barre ouverte (Ctrl+B)")
             .has_frame(false)
             .halign(gtk4::Align::End)
             .css_classes(["mini"])
             .build();
-        let plus = gtk4::Image::from_icon_name("list-add-symbolic");
+        let plus = gtk4::Image::from_icon_name("leafstack-plus-symbolic");
         let text = gtk4::Label::builder().label("Ouvrir un PDF").xalign(0.0).hexpand(true).build();
         let key = gtk4::Label::builder().label("Ctrl+T").css_classes(["dim-label"]).build();
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -102,24 +119,32 @@ impl Sidebar {
             list,
             pin: pin.clone(),
             wide_only: RefCell::new(vec![text.upcast(), key.upcast()]),
+            pdf_icon: [include_bytes!("../data/pdf-16.png").as_slice(), include_bytes!("../data/pdf-32.png")]
+                .map(|b| gdk::Texture::from_bytes(&glib::Bytes::from_static(b)).ok()),
             rows: RefCell::default(),
             wide: Cell::new(false),
             menu_open: Cell::new(false),
             dragging: Cell::new(false),
+            settled: Cell::new(false),
+            visit: Cell::new(0),
+            size: Cell::new(WIDE),
             edit: Cell::new(None),
             drawn: RefCell::default(),
             footer,
         }
     }
 
-    pub fn connect(&self, app: &Rc<App>, pinned: bool) {
+    pub fn connect(&self, app: &Rc<App>, pinned: bool, size: i32) {
+        if size > 0 {
+            self.size.set(size.clamp(LIMITS.0, LIMITS.1));
+        }
         self.pin.set_active(pinned);
         self.set_wide(pinned);
-        self.spacer.set_width_request(if pinned { WIDE } else { NARROW });
+        self.place_content();
         let a = Rc::downgrade(app);
-        self.pin.connect_toggled(move |p| {
+        self.pin.connect_toggled(move |_| {
             if let Some(a) = a.upgrade() {
-                a.sidebar.spacer.set_width_request(if p.is_active() { WIDE } else { NARROW });
+                a.sidebar.place_content();
                 a.sidebar.set_wide(true);
                 a.sidebar.close_if_left(&a);
                 a.save_in(Duration::ZERO);
@@ -128,13 +153,81 @@ impl Sidebar {
         let open = with(app, |a| a.choose_files(None));
         self.footer.connect_clicked(move |_| open());
         let hover = gtk4::EventControllerMotion::new();
-        let enter = with(app, |a| a.sidebar.set_wide(true));
+        let enter = with(app, |a| {
+            a.sidebar.set_wide(true);
+            a.sidebar.settle_soon(a);
+        });
         hover.connect_enter(move |_, _, _| enter());
         let leave = with(app, |a| a.sidebar.close_if_left(a));
         hover.connect_leave(move |_| leave());
         self.bar.add_controller(hover);
+        self.connect_edge(app);
         // Déposer dans le vide sous la liste : sortir du groupe, en dernier.
         self.accept_drop(app, &self.footer, |a, id| a.move_tab(id, None, None));
+    }
+
+    /// Largeur ouverte, à enregistrer.
+    pub fn size(&self) -> i32 {
+        self.size.get()
+    }
+
+    /// Le PDF commence après la barre : étroite, ou ouverte si elle est épinglée.
+    fn place_content(&self) {
+        self.spacer.set_width_request(if self.pinned() { self.size.get() } else { NARROW });
+    }
+
+    /// Tirer le bord droit règle la largeur ; un double-clic remet celle de départ.
+    fn connect_edge(&self, app: &Rc<App>) {
+        let motion = gtk4::EventControllerMotion::new();
+        let a = Rc::downgrade(app);
+        motion.connect_motion(move |_, x, _| {
+            let Some(a) = a.upgrade() else { return };
+            let s = &a.sidebar;
+            let near = s.wide.get() && x >= s.bar.width() as f64 - EDGE;
+            s.bar.set_cursor_from_name(near.then_some("col-resize"));
+        });
+        self.bar.add_controller(motion);
+        let drag = gtk4::GestureDrag::new();
+        // Avant les lignes, qui prendraient le geste pour un déplacement d'onglet.
+        drag.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        // Largeur au début du geste.
+        let from = Rc::new(Cell::new(WIDE));
+        let (a, start) = (Rc::downgrade(app), from.clone());
+        drag.connect_drag_begin(move |g, x, _| {
+            let Some(a) = a.upgrade() else { return };
+            let s = &a.sidebar;
+            if s.wide.get() && x >= s.bar.width() as f64 - EDGE {
+                g.set_state(gtk4::EventSequenceState::Claimed);
+                s.dragging.set(true);
+                start.set(s.size.get());
+            } else {
+                g.set_state(gtk4::EventSequenceState::Denied);
+            }
+        });
+        let a = Rc::downgrade(app);
+        drag.connect_drag_update(move |_, dx, _| {
+            let Some(a) = a.upgrade().filter(|a| a.sidebar.dragging.get()) else { return };
+            let most = LIMITS.1.min(a.win.width() * 2 / 3).max(LIMITS.0);
+            let width = (from.get() + dx.round() as i32).clamp(LIMITS.0, most);
+            a.sidebar.size.set(width);
+            a.sidebar.bar.set_width_request(width);
+        });
+        let (a, last) = (Rc::downgrade(app), Cell::new(0u32));
+        drag.connect_drag_end(move |g, dx, _| {
+            let Some(a) = a.upgrade().filter(|a| a.sidebar.dragging.get()) else { return };
+            let s = &a.sidebar;
+            s.dragging.set(false);
+            let now = g.current_event_time();
+            if dx.abs() < 2.0 && now.wrapping_sub(last.replace(now)) < 450 {
+                s.size.set(WIDE);
+            }
+            s.bar.set_width_request(s.size.get());
+            // Le PDF ne se recale qu'une fois, à la fin du geste.
+            s.place_content();
+            s.close_if_left(&a);
+            a.save_in(Duration::ZERO);
+        });
+        self.bar.add_controller(drag);
     }
 
     pub fn pinned(&self) -> bool {
@@ -147,7 +240,7 @@ impl Sidebar {
 
     fn set_wide(&self, wide: bool) {
         self.wide.set(wide);
-        self.bar.set_width_request(if wide { WIDE } else { NARROW });
+        self.bar.set_width_request(if wide { self.size.get() } else { NARROW });
         self.wide_only.borrow().iter().for_each(|w| w.set_visible(wide));
         // Garde sa place : la liste ne doit pas bouger sous la souris.
         self.pin.set_opacity(if wide { 1.0 } else { 0.0 });
@@ -155,7 +248,22 @@ impl Sidebar {
             self.bar.add_css_class("wide");
         } else {
             self.bar.remove_css_class("wide");
+            self.bar.remove_css_class("settled");
+            self.settled.set(false);
         }
+    }
+
+    fn settle_soon(&self, app: &Rc<App>) {
+        let visit = self.visit.get().wrapping_add(1);
+        self.visit.set(visit);
+        let ready = with(app, move |a| {
+            let s = &a.sidebar;
+            if s.wide.get() && s.visit.get() == visit {
+                s.settled.set(true);
+                s.bar.add_css_class("settled");
+            }
+        });
+        glib::timeout_add_local_once(Duration::from_millis(500), ready);
     }
 
     /// Referme après un court délai, sauf si la souris est revenue ou qu'un menu est ouvert.
@@ -198,7 +306,7 @@ impl Sidebar {
                 s += &format!("{}:{}:{}:{}|", g.id, g.name, g.color, g.collapsed);
             }
             for t in m.tabs.iter().filter(|t| t.workspace == m.current) {
-                s += &format!("{}:{:?}:{:?}|", t.id, t.group, t.pair);
+                s += &format!("{}:{:?}:{:?}:{}|", t.id, t.group, t.pair, t.right);
             }
             s
         };
@@ -246,12 +354,13 @@ impl Sidebar {
             row
         };
         // Les deux moitiés d'un split partagent une ligne.
-        let add_tab = |parent: &gtk4::Box, t: &Tab| match t.pair.and_then(|p| m.tab(p)) {
+        let add_tab = |parent: &gtk4::Box, t: &Tab| match m.joined(t.id).and_then(|p| m.tab(p)) {
             None => parent.append(&row_of(t)),
             Some(p) if m.tabs.iter().find(|x| x.id == t.id || x.id == p.id).unwrap().id == t.id => {
                 let both = gtk4::Box::builder().homogeneous(true).css_classes(["split-row"]).build();
-                both.append(&row_of(t));
-                both.append(&row_of(p));
+                let (l, r) = if t.right { (p, t) } else { (t, p) };
+                both.append(&row_of(l));
+                both.append(&row_of(r));
                 parent.append(&both);
             }
             Some(_) => {}
@@ -265,16 +374,17 @@ impl Sidebar {
                 Entry::Group(g, tabs) => (g, tabs),
             };
             let id = g.id;
-            let arrow = if g.collapsed { "▸" } else { "▾" };
             let name = gtk4::Label::builder().label(&g.name).build();
             name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-            inner.append(&gtk4::Label::new(Some(arrow)));
+            let arrow = triangle(g.collapsed);
+            inner.append(&arrow);
             inner.append(&name);
             let pill = gtk4::Button::builder()
                 .child(&inner)
                 .has_frame(false)
                 .halign(gtk4::Align::Start)
+                .valign(gtk4::Align::Center)
                 .hexpand(true)
                 .tooltip_text(format!("{} ({} PDF)", g.name, tabs.len()))
                 .css_classes(["pill".to_string(), format!("g{}", g.color)])
@@ -284,11 +394,11 @@ impl Sidebar {
             let head = gtk4::Box::builder().css_classes(["group"]).build();
             head.append(&pill);
             let add = icon_button(
-                "list-add-symbolic",
+                "leafstack-plus-symbolic",
                 "Ouvrir un PDF dans ce groupe",
                 with(app, move |a| a.choose_files(Some(id))),
             );
-            let pen = icon_button("document-edit-symbolic", "Nom et couleur du groupe", || {});
+            let pen = icon_button("leafstack-edit-symbolic", "Nom et couleur du groupe", || {});
             let (a, h) = (Rc::downgrade(app), head.downgrade());
             pen.connect_clicked(move |_| {
                 if let (Some(a), Some(h)) = (a.upgrade(), h.upgrade()) {
@@ -307,7 +417,7 @@ impl Sidebar {
             if !g.collapsed {
                 let body = gtk4::Box::builder()
                     .orientation(gtk4::Orientation::Vertical)
-                    .spacing(2)
+                    .spacing(4)
                     .css_classes(["group-body".to_string(), format!("g{}", g.color)])
                     .build();
                 tabs.iter().for_each(|t| add_tab(&body, t));
@@ -328,7 +438,11 @@ impl Sidebar {
 
     fn tab_row(&self, app: &Rc<App>, t: &Tab) -> gtk4::Box {
         let (id, group) = (t.id, t.group);
-        let icon = gtk4::Image::from_icon_name("application-pdf");
+        let icon = match &self.pdf_icon[usize::from(self.bar.scale_factor() > 1)] {
+            Some(t) => gtk4::Image::from_paintable(Some(t)),
+            None => gtk4::Image::from_icon_name("application-pdf"),
+        };
+        icon.set_pixel_size(16);
         let short = t.name.strip_suffix(".pdf").unwrap_or(&t.name);
         let label = gtk4::Label::builder()
             .label(short)
@@ -336,19 +450,23 @@ impl Sidebar {
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        let close = icon_button("window-close-symbolic", "Fermer (Ctrl+W)", with(app, move |a| {
-            a.close_tab(id)
+        // La croix prend la place de l'icône au survol : le nom garde toute la largeur.
+        let close = icon_button("leafstack-close-symbolic", "Fermer (Ctrl+W)", with(app, move |a| {
+            if a.sidebar.settled.get() {
+                a.close_tab(id);
+            } else {
+                a.select(id);
+            }
         }));
         close.add_css_class("close");
+        close.set_halign(gtk4::Align::Center);
+        icon.add_css_class("face");
+        let face = gtk4::Overlay::builder().child(&icon).valign(gtk4::Align::Center).build();
+        face.add_overlay(&close);
         let row = gtk4::Box::builder().spacing(10).css_classes(["tab"]).tooltip_text(&t.path).build();
-        row.append(&icon);
+        row.append(&face);
         row.append(&label);
         self.wide_only.borrow_mut().push(label.upcast());
-        // Pas de croix dans une ligne split : le nom a besoin de la place.
-        if t.pair.is_none() {
-            row.append(&close);
-            self.wide_only.borrow_mut().push(close.upcast());
-        }
 
         let click = gtk4::GestureClick::builder().button(0).build();
         let (a, r) = (Rc::downgrade(app), row.downgrade());
@@ -367,11 +485,18 @@ impl Sidebar {
         row.add_controller(click);
         let drag = gtk4::DragSource::builder().actions(gdk::DragAction::MOVE).build();
         drag.connect_prepare(move |_, _, _| {
-            Some(gdk::ContentProvider::for_value(&format!("edgelike-tab:{id}").to_value()))
+            Some(gdk::ContentProvider::for_value(&format!("leafstack-tab:{id}").to_value()))
         });
         // La barre reste ouverte pendant le glisser, pour viser un groupe.
         let begin = with(app, |a| a.sidebar.dragging.set(true));
-        drag.connect_drag_begin(move |_, _| begin());
+        let r = row.downgrade();
+        drag.connect_drag_begin(move |d, _| {
+            // Sous la souris : la ligne elle-même, pas son identifiant.
+            if let Some(r) = r.upgrade() {
+                d.set_icon(Some(&gtk4::WidgetPaintable::new(Some(&r))), 12, 12);
+            }
+            begin();
+        });
         let end = with(app, |a| {
             a.sidebar.dragging.set(false);
             a.sidebar.close_if_left(a);
@@ -508,6 +633,31 @@ impl Sidebar {
     }
 }
 
+/// Petite flèche d'un groupe, vers la droite s'il est replié.
+fn triangle(collapsed: bool) -> gtk4::DrawingArea {
+    let area = gtk4::DrawingArea::builder()
+        .content_width(8)
+        .content_height(8)
+        .valign(gtk4::Align::Center)
+        .build();
+    area.set_draw_func(move |w, cr, _, _| {
+        let c = w.color();
+        cr.set_source_rgb(c.red() as f64, c.green() as f64, c.blue() as f64);
+        let points = if collapsed {
+            [(2.5, 1.0), (6.0, 4.0), (2.5, 7.0)]
+        } else {
+            [(1.0, 2.5), (7.0, 2.5), (4.0, 6.0)]
+        };
+        points.iter().for_each(|(x, y)| cr.line_to(*x, *y));
+        cr.close_path();
+        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        cr.set_line_width(1.0);
+        let _ = cr.fill_preserve();
+        let _ = cr.stroke();
+    });
+    area
+}
+
 fn workspace_menu(app: &Rc<App>, m: &crate::app::Model) -> gtk4::Popover {
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     let pop = gtk4::Popover::builder().child(&content).build();
@@ -555,24 +705,48 @@ fn workspace_menu(app: &Rc<App>, m: &crate::app::Model) -> gtk4::Popover {
 
 fn load_css() {
     let css =
-        ".sidebar-tabs { background: @theme_bg_color; padding: 4px; }
+        ".sidebar-tabs { background: @theme_bg_color; padding: 4px 5px 4px 0;
+             box-shadow: inset -1px 0 alpha(currentColor, .12); }
          .sidebar-tabs.wide { box-shadow: 2px 0 8px alpha(black, .35); }
-         .tab { padding: 5px 8px; border-radius: 7px; min-height: 26px; font-weight: normal; }
+         .sidebar-list > .tab, .sidebar-list > .split-row, .sidebar-tabs > .tab { margin-left: 5px; }
+         .tab { padding: 0 8px; border-radius: 7px; min-height: 32px; min-width: 16px; font-weight: normal; }
          .tab:hover { background: alpha(currentColor, .08); }
-         .tab.shown { background: alpha(currentColor, .10); }
-         .tab.asleep:not(.active):not(.shown) { opacity: .6; }
-         .tab .close { opacity: 0; }
-         .tab:hover .close, .tab.active .close { opacity: 1; }
+         .tab.shown { background: alpha(currentColor, .14); }
+         .tab.asleep:not(.active):not(.shown) label { opacity: .75; }
+         .tab .close { opacity: 0; margin: -4px; padding: 0; min-width: 24px; min-height: 24px; border-radius: 6px; }
+         .settled .tab:hover .close { opacity: 1; }
+         .settled .tab:hover .face { opacity: 0; }
+         tooltip { background-color: #1c1c1c; color: #f4f4f4; }
          .split-row { background: alpha(currentColor, .05); border-radius: 7px; }
-         .split-row .tab { padding: 5px 4px; }
+         .sidebar-tabs:not(.wide) .split-row .tab { padding: 0; }
          .toc { background: alpha(currentColor, .05); padding: 6px; }
          .toc button { padding: 3px 6px; min-height: 18px; font-weight: normal; }
          .mini { padding: 2px; min-width: 20px; min-height: 20px; }
-         .group { padding: 2px 0; min-height: 28px; }
-         .group-body { border-left: 3px solid; margin-left: 3px; padding-left: 4px; }
-         .pill { padding: 2px 8px; min-height: 20px; border-radius: 6px; font-weight: normal; }
+         .group { min-height: 32px; margin-left: 9px; }
+         .group-body { border-left: 3px solid; padding-left: 2px; }
+         .pill { padding: 0 8px; min-height: 24px; min-width: 8px; border-radius: 5px; font-weight: normal; }
          .swatch { min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }
-         .pane { border-top: 2px solid transparent; }\n";
+         .leafstack headerbar { min-height: 34px; padding: 0 4px; }
+         .leafstack headerbar button, .leafstack headerbar entry { min-height: 24px; margin: 0; }
+         .leafstack headerbar entry { margin: 4px 0; }
+         .leafstack headerbar button { min-width: 20px; padding: 1px 5px; }
+         .leafstack headerbar button image { -gtk-icon-size: 20px; }
+         .leafstack headerbar .address > button { margin: 3px 8px; padding: 0 10px; min-height: 26px;
+             border-radius: 13px; background: alpha(currentColor, .07); font-weight: normal; }
+         .leafstack headerbar .address > button:hover { background: alpha(currentColor, .12); }
+         .leafstack headerbar box { border-spacing: 2px; }
+         .leafstack headerbar > windowhandle > box { padding: 0; min-height: 0; }
+         .leafstack headerbar windowcontrols image { min-height: 0; margin: 0; padding: 0 6px; }
+         .tool-options { margin: 10px; padding: 4px 8px; border-radius: 9px; background: @theme_bg_color;
+             box-shadow: 0 1px 6px alpha(black, .45); }
+         .tool-options scale { padding: 0 6px; min-height: 20px; }
+         .note { border-radius: 6px; }
+         .message { margin: 8px; padding: 4px 10px; border-radius: 6px; background: alpha(#101010, .85); color: #f4f4f4; }
+         .pane-bar { padding: 0 6px; border-bottom: 2px solid transparent; }
+         .pane-bar button { padding: 1px 6px; min-height: 22px; min-width: 20px; font-weight: normal; }
+         .pane:not(.focused) .pane-bar { opacity: .65; }
+         .drop-hint { background: alpha(#4a90ff, .3); border: 2px solid #4a90ff; }
+         .choice { padding: 5px 8px; }\n";
     let provider = gtk4::CssProvider::new();
     provider.load_from_string(css);
     if let Some(display) = gdk::Display::default() {

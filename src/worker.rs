@@ -1,11 +1,13 @@
 //! Un processus par PDF. Il s'arrête après une période d'inactivité (veille)
 //! et redémarre à la demande suivante ; un crash n'atteint pas la fenêtre.
-use crate::engine::{Bitmap, Engine, Hit, Refused, Res};
+use crate::mark::{Kind, Mark, P, pack_all, unpack_all};
+use crate::engine::{Bitmap, Engine, Hit, Link, Refused, Res, Selection, Undo, Unit};
+use std::collections::VecDeque;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn get_u32(r: &mut impl Read) -> std::io::Result<u32> {
     let mut b = [0; 4];
@@ -20,6 +22,8 @@ fn put(w: &mut impl Write, v: u32) -> std::io::Result<()> {
 }
 
 const SIZES_CHUNK: usize = 100;
+/// Pause du stylo avant d'enregistrer.
+const PAUSE: Duration = Duration::from_millis(700);
 
 /// Boucle du processus enfant. Requête : commande, page, nombres, identifiant. Réponse : statut, longueur, données.
 pub fn child_main(path: &Path) -> Res<()> {
@@ -31,7 +35,8 @@ pub fn child_main(path: &Path) -> Res<()> {
         let mut args = [0f32; 5];
         let count = match cmd[0] {
             b'R' => 1,
-            b'H' => 5,
+            b'T' => 5,
+            b'E' => 1,
             b'P' | b'D' => 2,
             _ => 0,
         };
@@ -68,8 +73,8 @@ pub fn child_main(path: &Path) -> Res<()> {
                     }
                     v
                 }),
-                b'P' => en.has_highlight(page, (args[0], args[1])).map(|yes| vec![yes as u8]),
-                b'D' => en.delete_highlight(page, (args[0], args[1])).map(|_| vec![]),
+                b'P' => en.mark_at(page, (args[0], args[1])).map(|kind| vec![kind]),
+                b'D' => en.delete_at(page, (args[0], args[1])).map(|u| pack_undo(&u)),
                 b'R' => en.render(page, args[0]).map(|b| {
                     let mut v = Vec::with_capacity(b.rgb.len() + 8);
                     v.extend(b.width.to_le_bytes());
@@ -77,7 +82,22 @@ pub fn child_main(path: &Path) -> Res<()> {
                     v.extend(b.rgb);
                     v
                 }),
-                b'H' => en.highlight(&id, page, (args[0], args[1]), (args[2], args[3]), args[4] as u32).map(|_| vec![]),
+                b'A' => match unpack_all(page as usize, &id) {
+                    Some(marks) => en.add_marks(page, &marks).map(pack_some),
+                    None => Err("annotation illisible".into()),
+                },
+                b'X' => en.delete_id(page, &id).map(|u| pack_undo(&u)),
+                b'E' => en.erase(page, &unpack_path(&id), args[0]).map(pack_some),
+                b'U' => match unpack_undo(id.as_bytes()) {
+                    Some(u) => en.undo(&u).map(String::into_bytes),
+                    None => Err("annulation illisible".into()),
+                },
+                b'T' => {
+                    let unit = [Unit::Char, Unit::Word, Unit::Line][args[4] as usize % 3];
+                    en.selection(page, (args[0], args[1]), (args[2], args[3]), unit)
+                        .map(|s| s.map_or(vec![], |s| pack_selection(&s)))
+                }
+                b'L' => en.links(page).map(|links| pack_links(&links)),
                 _ => Err("commande inconnue".into()),
             },
         };
@@ -93,43 +113,157 @@ pub fn child_main(path: &Path) -> Res<()> {
     Ok(())
 }
 
+fn pack_some(u: Option<Undo>) -> Vec<u8> {
+    u.map_or(vec![], |u| pack_undo(&u))
+}
+
+fn pack_path(path: &[P]) -> String {
+    path.iter().map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>().join(" ")
+}
+
+fn unpack_path(s: &str) -> Vec<P> {
+    let n: Vec<f32> = s.split(' ').filter_map(|v| v.parse().ok()).collect();
+    n.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+}
+
+fn pack_undo(u: &Undo) -> Vec<u8> {
+    format!("{} {} {}", u.before, u.after, u.len).into_bytes()
+}
+
+fn unpack_undo(data: &[u8]) -> Option<Undo> {
+    let mut parts = std::str::from_utf8(data).ok()?.split(' ');
+    let (before, after) = (parts.next()?.into(), parts.next()?.into());
+    Some(Undo { before, after, len: parts.next()?.parse().ok()? })
+}
+
+/// Une modification que l'on peut annuler.
+struct Step {
+    page: usize,
+    undo: Undo,
+    /// Annotations ajoutées ensemble : elles s'annulent une par une.
+    ids: Vec<String>,
+}
+
+/// Retient une modification. Si le fichier a changé entre-temps par un autre
+/// logiciel, les anciennes ne sont plus annulables.
+fn remember(steps: &mut Vec<Step>, page: usize, ids: Vec<String>, data: &[u8]) {
+    let Some(undo) = unpack_undo(data) else { return };
+    if steps.last().is_some_and(|last| last.undo.after != undo.before) {
+        steps.clear();
+    }
+    steps.push(Step { page, undo, ids });
+}
+
+fn pack_selection(s: &Selection) -> Vec<u8> {
+    let mut v = vec![];
+    v.extend([s.from.0, s.from.1, s.to.0, s.to.1].iter().flat_map(|x| x.to_le_bytes()));
+    v.extend((s.rects.len() as u32).to_le_bytes());
+    v.extend(s.rects.iter().flatten().flat_map(|x| x.to_le_bytes()));
+    v.extend(s.text.as_bytes());
+    v
+}
+
+fn unpack_selection(mut r: &[u8]) -> Option<Selection> {
+    let mut f = || get_f32(&mut r).ok();
+    let (from, to) = ((f()?, f()?), (f()?, f()?));
+    let mut rects = vec![[0.0; 4]; get_u32(&mut r).ok()? as usize];
+    for v in rects.iter_mut().flatten() {
+        *v = get_f32(&mut r).ok()?;
+    }
+    Some(Selection { text: String::from_utf8_lossy(r).into_owned(), rects, from, to })
+}
+
+fn pack_links(links: &[Link]) -> Vec<u8> {
+    let mut v = vec![];
+    for l in links {
+        v.extend(l.rect.iter().flat_map(|x| x.to_le_bytes()));
+        v.extend(l.page.to_le_bytes());
+        v.extend(l.top.to_le_bytes());
+        v.extend((l.uri.len() as u32).to_le_bytes());
+        v.extend(l.uri.as_bytes());
+    }
+    v
+}
+
+fn unpack_links(mut r: &[u8]) -> Vec<Link> {
+    let mut links = vec![];
+    while let Ok(x0) = get_f32(&mut r) {
+        let mut f = || get_f32(&mut r).unwrap_or(0.0);
+        let rect = [x0, f(), f(), f()];
+        let page = get_u32(&mut r).unwrap_or(0);
+        let top = get_f32(&mut r).unwrap_or(0.0);
+        let len = get_u32(&mut r).unwrap_or(0) as usize;
+        let (uri, rest) = r.split_at(len.min(r.len()));
+        links.push(Link { rect, page, top, uri: String::from_utf8_lossy(uri).into_owned() });
+        r = rest;
+    }
+    links
+}
+
 pub enum Event {
     /// Nombre total de pages, première page décrite, tailles.
     Sizes(usize, usize, Vec<(f32, f32)>),
     Page { page: usize, scale: f32, bitmap: Bitmap },
     /// Table des matières : profondeur, page, titre.
     Outline(Vec<(u32, u32, String)>),
-    Highlighted(Highlight),
-    Refused(Highlight, String),
+    /// Annotations enregistrées dans le PDF.
+    Added(Vec<Mark>),
+    Refused(Vec<Mark>, String),
     /// Résultats d'une page ; le premier nombre identifie la recherche.
     Hits(u32, usize, Vec<Hit>),
     SearchDone(u32),
-    /// Un surlignage se trouve sous le clic droit.
-    HighlightAt(usize, (f32, f32)),
+    /// Une annotation se trouve sous le clic droit (type de `Engine::mark_at`).
+    MarkAt(usize, P, u8),
     Deleted(usize),
+    /// Dernière modification annulée, sur cette page ; annotations retirées.
+    Undone(usize, Vec<String>),
+    /// Texte sélectionné ; vrai quand la souris est relâchée.
+    Selected(usize, Option<Selection>, bool),
+    Links(usize, Vec<Link>),
     Failed(String),
     /// Le processus de rendu vient de démarrer (vrai) ou de se mettre en veille (faux).
     Awake(bool),
 }
 
-#[derive(Clone)]
-pub struct Highlight {
-    pub id: String,
-    pub page: usize,
-    pub from: (f32, f32),
-    pub to: (f32, f32),
-    /// 0xRRGGBB, exact dans un f32 (24 bits).
-    pub color: u32,
-}
-
 impl Jobs {
     fn is_idle(&self) -> bool {
         self.wanted.is_empty()
-            && self.highlights.is_empty()
-            && self.deletions.is_empty()
+            && self.edits.is_empty()
+            && self.select.is_none()
+            && self.links.is_empty()
             && self.probe.is_none()
             && self.search.is_none()
             && !self.closing
+    }
+
+    /// Attente avant d'enregistrer : recopier le PDF à chaque trait d'une écriture à la
+    /// main serait lourd. Le journal les protège déjà.
+    fn hold(&self) -> Duration {
+        let ink = |e: &Edit| matches!(e, Edit::Add(Mark { kind: Kind::Ink { .. }, .. }));
+        match self.last_ink {
+            Some(t) if !self.closing && self.edits.iter().all(ink) => PAUSE.saturating_sub(t.elapsed()),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// Prochaine modification, avec les traits suivants de la même page.
+    fn next_edit(&mut self) -> Option<Edit> {
+        if !self.hold().is_zero() {
+            return None;
+        }
+        let first = self.edits.pop_front()?;
+        let Edit::Add(m) = first else { return Some(first) };
+        let mut batch = vec![m];
+        while let Some(Edit::Add(n)) = self.edits.front() {
+            let ink = |m: &Mark| matches!(m.kind, Kind::Ink { .. });
+            if n.page != batch[0].page || !ink(n) || !ink(&batch[0]) {
+                break;
+            }
+            if let Some(Edit::Add(n)) = self.edits.pop_front() {
+                batch.push(n);
+            }
+        }
+        Some(Edit::Batch(batch))
     }
 }
 
@@ -140,13 +274,35 @@ struct Search {
     pages: std::vec::IntoIter<usize>,
 }
 
+/// Modifications du PDF, faites dans l'ordre demandé.
+enum Edit {
+    Add(Mark),
+    Batch(Vec<Mark>),
+    Erase(usize, Vec<P>, f32),
+    Delete(usize, (f32, f32)),
+    Undo,
+}
+
+#[derive(Clone, Copy)]
+pub struct Select {
+    pub page: usize,
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    pub unit: Unit,
+    /// Souris relâchée.
+    pub done: bool,
+}
+
 #[derive(Default)]
 struct Jobs {
-    highlights: Vec<Highlight>,
+    edits: VecDeque<Edit>,
+    last_ink: Option<Instant>,
+    /// Seule la dernière position de la souris compte.
+    select: Option<Select>,
+    links: Vec<usize>,
     /// Pages utiles maintenant ; remplacées à chaque défilement, donc jamais de retard accumulé.
     wanted: Vec<(usize, f32)>,
     probe: Option<(usize, (f32, f32))>,
-    deletions: Vec<(usize, (f32, f32))>,
     search: Option<Search>,
     closing: bool,
 }
@@ -209,16 +365,37 @@ impl Handle {
         self.jobs.0.lock().unwrap().wanted = pages;
         self.jobs.1.notify_one();
     }
-    pub fn highlight(&self, h: Highlight) {
-        self.jobs.0.lock().unwrap().highlights.push(h);
+    pub fn add(&self, m: Mark) {
+        let mut jobs = self.jobs.0.lock().unwrap();
+        if matches!(m.kind, Kind::Ink { .. }) {
+            jobs.last_ink = Some(Instant::now());
+        }
+        jobs.edits.push_back(Edit::Add(m));
+        drop(jobs);
+        self.jobs.1.notify_one();
+    }
+    pub fn erase(&self, page: usize, path: Vec<P>, radius: f32) {
+        self.jobs.0.lock().unwrap().edits.push_back(Edit::Erase(page, path, radius));
         self.jobs.1.notify_one();
     }
     pub fn probe(&self, page: usize, at: (f32, f32)) {
         self.jobs.0.lock().unwrap().probe = Some((page, at));
         self.jobs.1.notify_one();
     }
-    pub fn delete_highlight(&self, page: usize, at: (f32, f32)) {
-        self.jobs.0.lock().unwrap().deletions.push((page, at));
+    pub fn delete_at(&self, page: usize, at: (f32, f32)) {
+        self.jobs.0.lock().unwrap().edits.push_back(Edit::Delete(page, at));
+        self.jobs.1.notify_one();
+    }
+    pub fn undo(&self) {
+        self.jobs.0.lock().unwrap().edits.push_back(Edit::Undo);
+        self.jobs.1.notify_one();
+    }
+    pub fn select(&self, s: Select) {
+        self.jobs.0.lock().unwrap().select = Some(s);
+        self.jobs.1.notify_one();
+    }
+    pub fn links(&self, page: usize) {
+        self.jobs.0.lock().unwrap().links.push(page);
         self.jobs.1.notify_one();
     }
     /// Remplace la recherche en cours ; un texte vide l'arrête.
@@ -240,7 +417,13 @@ impl Handle {
 enum Job {
     Sizes(usize),
     Outline,
-    Highlight(Highlight),
+    Add(Vec<Mark>),
+    Erase(usize, Vec<P>, f32),
+    Undo(usize, Undo),
+    /// Annule une annotation parmi celles ajoutées ensemble.
+    Remove(usize, String),
+    Select(Select),
+    Links(usize),
     Render(usize, f32),
     Probe(usize, (f32, f32)),
     Delete(usize, (f32, f32)),
@@ -256,16 +439,28 @@ fn run(
     let mut proc: Option<Proc> = None;
     let mut next_sizes = Some(0);
     let mut outline_due = false;
+    // Gardé ici plutôt que dans l'enfant : il survit à la mise en veille.
+    let mut steps: Vec<Step> = vec![];
     loop {
         let job = {
             let mut jobs = shared.0.lock().unwrap();
             loop {
-                if !jobs.highlights.is_empty() {
-                    break Job::Highlight(jobs.highlights.remove(0));
-                }
-                if !jobs.deletions.is_empty() {
-                    let (page, at) = jobs.deletions.remove(0);
-                    break Job::Delete(page, at);
+                match jobs.next_edit() {
+                    Some(Edit::Add(m)) => break Job::Add(vec![m]),
+                    Some(Edit::Batch(m)) => break Job::Add(m),
+                    Some(Edit::Erase(page, path, radius)) => break Job::Erase(page, path, radius),
+                    Some(Edit::Delete(page, at)) => break Job::Delete(page, at),
+                    Some(Edit::Undo) => match steps.last() {
+                        Some(s) if s.ids.len() > 1 => {
+                            break Job::Remove(s.page, s.ids[s.ids.len() - 1].clone());
+                        }
+                        Some(s) => break Job::Undo(s.page, s.undo.clone()),
+                        None => {
+                            let _ = events.send_blocking(Event::Failed("rien à annuler".into()));
+                            continue;
+                        }
+                    },
+                    None => {}
                 }
                 if jobs.closing {
                     drop(jobs);
@@ -277,9 +472,15 @@ fn run(
                 if let Some((page, at)) = jobs.probe.take() {
                     break Job::Probe(page, at);
                 }
+                if let Some(s) = jobs.select.take() {
+                    break Job::Select(s);
+                }
                 if !jobs.wanted.is_empty() {
                     let (p, s) = jobs.wanted.remove(0);
                     break Job::Render(p, s);
+                }
+                if let Some(page) = jobs.links.pop() {
+                    break Job::Links(page);
                 }
                 if let Some(from) = next_sizes.take() {
                     break Job::Sizes(from);
@@ -297,10 +498,11 @@ fn run(
                         }
                     }
                 }
-                if proc.is_some() {
-                    let (guard, timeout) = shared.1.wait_timeout(jobs, idle).unwrap();
+                let wait = Some(jobs.hold()).filter(|h| !h.is_zero());
+                if proc.is_some() || wait.is_some() {
+                    let (guard, timeout) = shared.1.wait_timeout(jobs, wait.unwrap_or(idle)).unwrap();
                     jobs = guard;
-                    if timeout.timed_out() && jobs.is_idle() {
+                    if wait.is_none() && timeout.timed_out() && jobs.is_idle() {
                         proc.take().unwrap().stop();
                         let _ = events.send_blocking(Event::Awake(false));
                     }
@@ -328,10 +530,16 @@ fn run(
             Job::Render(n, s) => p.call(b'R', *n, &[*s], ""),
             Job::Probe(n, at) => p.call(b'P', *n, &[at.0, at.1], ""),
             Job::Delete(n, at) => p.call(b'D', *n, &[at.0, at.1], ""),
-            Job::Search(_, n, needle) => p.call(b'F', *n, &[], needle),
-            Job::Highlight(h) => {
-                p.call(b'H', h.page, &[h.from.0, h.from.1, h.to.0, h.to.1, h.color as f32], &h.id)
+            Job::Undo(n, u) => p.call(b'U', *n, &[], &String::from_utf8_lossy(&pack_undo(u))),
+            Job::Links(n) => p.call(b'L', *n, &[], ""),
+            Job::Select(s) => {
+                let args = [s.from.0, s.from.1, s.to.0, s.to.1, s.unit as u8 as f32];
+                p.call(b'T', s.page, &args, "")
             }
+            Job::Search(_, n, needle) => p.call(b'F', *n, &[], needle),
+            Job::Add(m) => p.call(b'A', m[0].page, &[], &pack_all(m)),
+            Job::Remove(n, id) => p.call(b'X', *n, &[], id),
+            Job::Erase(n, path, radius) => p.call(b'E', *n, &[*radius], &pack_path(path)),
         };
         let event = match reply {
             Err(e) => {
@@ -342,7 +550,7 @@ fn run(
                 Event::Failed(format!("processus de rendu interrompu ({e})"))
             }
             Ok(Err((status, e))) => match job {
-                Job::Highlight(h) if status == 2 => Event::Refused(h, e),
+                Job::Add(m) if status == 2 => Event::Refused(m, e),
                 _ => Event::Failed(e),
             },
             Ok(Ok(data)) => match job {
@@ -379,9 +587,40 @@ fn run(
                     rgb.drain(..8);
                     Event::Page { page, scale, bitmap: Bitmap { width, height, rgb } }
                 }
-                Job::Highlight(h) => Event::Highlighted(h),
-                Job::Delete(page, _) => Event::Deleted(page),
-                Job::Probe(page, at) if data == [1] => Event::HighlightAt(page, at),
+                Job::Add(m) => {
+                    remember(&mut steps, m[0].page, m.iter().map(|m| m.id.clone()).collect(), &data);
+                    Event::Added(m)
+                }
+                Job::Delete(page, _) => {
+                    remember(&mut steps, page, vec![], &data);
+                    Event::Deleted(page)
+                }
+                // Gomme passée à côté : rien n'a changé.
+                Job::Erase(..) if data.is_empty() => continue,
+                Job::Erase(page, ..) => {
+                    remember(&mut steps, page, vec![], &data);
+                    Event::Deleted(page)
+                }
+                Job::Remove(page, id) => {
+                    if let (Some(s), Some(u)) = (steps.last_mut(), unpack_undo(&data)) {
+                        s.ids.pop();
+                        s.undo.after = u.after;
+                    }
+                    Event::Undone(page, vec![id])
+                }
+                Job::Undo(page, _) => {
+                    let ids = steps.pop().map_or(vec![], |s| s.ids);
+                    // Le fichier est revenu à l'état d'avant, mais avec une nouvelle date.
+                    if let Some(s) = steps.last_mut() {
+                        s.undo.after = String::from_utf8_lossy(&data).into_owned();
+                    }
+                    Event::Undone(page, ids)
+                }
+                Job::Select(s) => Event::Selected(s.page, unpack_selection(&data), s.done),
+                Job::Links(page) => Event::Links(page, unpack_links(&data)),
+                Job::Probe(page, at) if data.first().is_some_and(|k| *k > 0) => {
+                    Event::MarkAt(page, at, data[0])
+                }
                 Job::Probe(..) => continue,
                 Job::Search(number, page, _) => {
                     if data.is_empty() {
@@ -403,5 +642,40 @@ fn run(
         if events.send_blocking(event).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_round_trip() {
+        let link = |page, uri: &str| Link { rect: [1.0, 2.0, 3.0, 4.0], page, top: 5.5, uri: uri.into() };
+        let sent = [link(3, ""), link(0, "https://exemple.fr/é"), link(7, "")];
+        assert_eq!(unpack_links(&pack_links(&sent)), sent);
+    }
+
+    #[test]
+    fn selection_round_trip() {
+        let rects = vec![[1.0, 2.0, 3.0, 4.0]; 2];
+        let s = Selection { text: "déjà\nvu".into(), rects, from: (1.0, 2.0), to: (3.0, 4.0) };
+        assert_eq!(unpack_selection(&pack_selection(&s)), Some(s));
+        assert_eq!(unpack_selection(&[]), None);
+    }
+
+    #[test]
+    fn outside_change_forgets_older_undos() {
+        let u = |before: &str, after: &str| {
+            pack_undo(&Undo { before: before.into(), after: after.into(), len: 9 })
+        };
+        let mut stack = vec![];
+        remember(&mut stack, 0, vec![], &u("a", "b"));
+        remember(&mut stack, 1, vec![], &u("b", "c"));
+        assert_eq!(stack.len(), 2);
+        remember(&mut stack, 2, vec![], &u("autre", "d"));
+        assert_eq!(stack.iter().map(|s| s.page).collect::<Vec<_>>(), [2]);
+        remember(&mut stack, 3, vec![], &[]);
+        assert_eq!(stack.len(), 1);
     }
 }

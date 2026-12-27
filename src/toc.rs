@@ -26,7 +26,7 @@ impl Toc {
             .hexpand(true)
             .css_classes(["heading"])
             .build();
-        let close = gtk4::Button::builder().icon_name("window-close-symbolic").has_frame(false).build();
+        let close = gtk4::Button::builder().icon_name("leafstack-close-symbolic").has_frame(false).build();
         let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         head.append(&title);
         head.append(&close);
@@ -47,7 +47,7 @@ impl Toc {
         root.append(&head);
         root.append(&scroll);
         let button = gtk4::ToggleButton::builder()
-            .icon_name("view-list-symbolic")
+            .icon_name("leafstack-toc-symbolic")
             .tooltip_text("Table des matières (Ctrl+M)")
             .has_frame(false)
             .build();

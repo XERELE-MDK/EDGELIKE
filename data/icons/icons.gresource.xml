@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/dev/leafstack/icons/scalable/actions">
+    <file>leafstack-close-symbolic.svg</file>
+    <file>leafstack-colors-symbolic.svg</file>
+    <file>leafstack-copy-symbolic.svg</file>
+    <file>leafstack-down-symbolic.svg</file>
+    <file>leafstack-edit-symbolic.svg</file>
+    <file>leafstack-eraser-symbolic.svg</file>
+    <file>leafstack-expand-symbolic.svg</file>
+    <file>leafstack-fit-symbolic.svg</file>
+    <file>leafstack-folder-symbolic.svg</file>
+    <file>leafstack-marker-symbolic.svg</file>
+    <file>leafstack-minus-symbolic.svg</file>
+    <file>leafstack-pen-symbolic.svg</file>
+    <file>leafstack-pin-symbolic.svg</file>
+    <file>leafstack-plus-symbolic.svg</file>
+    <file>leafstack-search-symbolic.svg</file>
+    <file>leafstack-split-symbolic.svg</file>
+    <file>leafstack-swap-symbolic.svg</file>
+    <file>leafstack-text-symbolic.svg</file>
+    <file>leafstack-toc-symbolic.svg</file>
+    <file>leafstack-up-symbolic.svg</file>
+  </gresource>
+</gresources>
