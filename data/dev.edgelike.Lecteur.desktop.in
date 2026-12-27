@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=EDGELIKE
+GenericName=PDF Reader
+GenericName[fr]=Lecteur de PDF
+Comment=Lightweight PDF reader with vertical tabs, groups and workspaces
+Comment[fr]=Lecteur de PDF léger avec onglets verticaux, groupes et workspaces
+Exec="@BIN@" %F
+Icon=dev.edgelike.Lecteur
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=pdf;
+StartupWMClass=dev.edgelike.Lecteur
