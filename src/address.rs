@@ -1,4 +1,5 @@
 //! Chemin complet du PDF, dans la barre de titre.
+use crate::lang::{tr, trf};
 use gtk4::{gio, glib, pango, prelude::*};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,8 +18,8 @@ impl Address {
             .ellipsize(pango::EllipsizeMode::Middle)
             .build();
         let path: Rc<RefCell<String>> = Rc::default();
-        let copy = item("leafstack-copy-symbolic", "Copier le chemin");
-        let folder = item("leafstack-folder-symbolic", "Ouvrir le dossier");
+        let copy = item("leafstack-copy-symbolic", tr("Copy path", "Copier le chemin"));
+        let folder = item("leafstack-folder-symbolic", tr("Open folder", "Ouvrir le dossier"));
         let menu = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         menu.append(&copy);
         menu.append(&folder);
@@ -45,7 +46,7 @@ impl Address {
                 gio::Cancellable::NONE,
                 |r| {
                     if let Err(e) = r {
-                        eprintln!("dossier non ouvert : {e}");
+                        eprintln!("{}", trf!("folder not opened: {e}", "dossier non ouvert : {e}"));
                     }
                 },
             );
@@ -56,7 +57,7 @@ impl Address {
     pub fn show(&self, path: Option<&str>) {
         self.root.set_sensitive(path.is_some());
         let Some(path) = path else {
-            self.label.set_text("Aucun PDF ouvert");
+            self.label.set_text(tr("No PDF open", "Aucun PDF ouvert"));
             self.root.set_tooltip_text(None);
             return;
         };

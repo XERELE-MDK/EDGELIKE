@@ -1,4 +1,5 @@
 //! Barre de recherche dans le texte du PDF actif.
+use crate::lang::{tr, trf};
 use crate::app::App;
 use crate::view::PageView;
 use gtk4::{gdk, glib, prelude::*};
@@ -18,16 +19,16 @@ pub struct SearchBar {
 impl SearchBar {
     pub fn new() -> Self {
         let entry = gtk4::SearchEntry::builder()
-            .placeholder_text("Rechercher dans ce PDF")
+            .placeholder_text(tr("Search in this PDF", "Rechercher dans ce PDF"))
             .width_request(280)
             .build();
         let count = gtk4::Label::builder().css_classes(["dim-label"]).width_chars(14).build();
         let icon = |name: &str, tip: &str| {
             gtk4::Button::builder().icon_name(name).tooltip_text(tip).has_frame(false).build()
         };
-        let prev = icon("leafstack-up-symbolic", "Précédent (Maj+Entrée)");
-        let next = icon("leafstack-down-symbolic", "Suivant (Entrée)");
-        let close = icon("leafstack-close-symbolic", "Fermer (Échap)");
+        let prev = icon("leafstack-up-symbolic", tr("Previous (Shift+Enter)", "Précédent (Maj+Entrée)"));
+        let next = icon("leafstack-down-symbolic", tr("Next (Enter)", "Suivant (Entrée)"));
+        let close = icon("leafstack-close-symbolic", tr("Close (Esc)", "Fermer (Échap)"));
         let root = gtk4::Box::builder().spacing(6).css_classes(["toc"]).visible(false).build();
         root.append(&entry);
         root.append(&count);
@@ -125,9 +126,9 @@ impl SearchBar {
         let (current, total, done) = v.search_state();
         self.count.set_text(&match (self.entry.text().is_empty(), total, done) {
             (true, ..) => String::new(),
-            (_, 0, true) => "Aucun résultat".into(),
-            (_, 0, false) => "Recherche…".into(),
-            (_, n, done) => format!("{} sur {n}{}", current + 1, if done { "" } else { "…" }),
+            (_, 0, true) => tr("No results", "Aucun résultat").into(),
+            (_, 0, false) => tr("Searching…", "Recherche…").into(),
+            (_, n, done) => trf!("{} of {n}{}", "{} sur {n}{}", current + 1, if done { "" } else { "…" }),
         });
     }
 }

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Importe dans Leafstack les PDF ouverts dans Microsoft Edge.
+"""Imports into Leafstack the PDFs open in Microsoft Edge (read-only on the Edge side).
+
+Importe dans Leafstack les PDF ouverts dans Microsoft Edge.
 
 Lit le profil Edge sans rien y modifier : le fichier de session (fenêtres
 ouvertes, groupes, vue split) et, pour les espaces de travail fermés, les
 enregistrements « edge_workspace » de la synchro. Aucune autre donnée n'est lue
 (ni cookies, ni mots de passe, ni historique).
 
-Usage : import_edge.py [--profil DOSSIER] [--essai]
+Usage : import_edge.py [--profile FOLDER] [--dry-run]   (ou --profil, --essai)
 """
 import argparse
 import ctypes
@@ -21,6 +23,14 @@ import time
 import urllib.parse
 from collections import defaultdict
 from pathlib import Path
+
+
+def tr(en, fr):
+    """Même règle que le programme : la première variable remplie décide."""
+    names = ("LEAFSTACK_LANG", "LC_ALL", "LC_MESSAGES", "LANG")
+    lang = next((os.environ[n] for n in names if os.environ.get(n)), "")
+    return fr if lang == "fr" or lang.startswith("fr_") else en
+
 
 # Couleurs de groupe d'Edge -> indices de GROUPS (src/colors.rs).
 COLORS = {0: 7, 1: 3, 2: 2, 3: 8, 4: 9, 5: 0, 6: 10, 7: 1, 8: 5}
@@ -259,8 +269,9 @@ def collect(profile):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--profil", type=Path, default=Path.home() / ".config/microsoft-edge/Default")
-    ap.add_argument("--essai", action="store_true", help="afficher le bilan sans rien écrire")
+    ap.add_argument("--profile", "--profil", dest="profil", type=Path, default=Path.home() / ".config/microsoft-edge/Default")
+    ap.add_argument("--dry-run", "--essai", dest="essai", action="store_true",
+                    help=tr("show the summary without writing anything", "afficher le bilan sans rien écrire"))
     args = ap.parse_args()
 
     found = collect(args.profil)
@@ -271,7 +282,8 @@ def main():
     if not args.essai:
         running = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "leafstack"], capture_output=True)
         if running.returncode == 0:
-            sys.exit("Ferme Leafstack avant l'import : il réécrirait sa session par-dessus.")
+            sys.exit(tr("Close Leafstack before importing: it would overwrite its session.",
+                        "Ferme Leafstack avant l'import : il réécrirait sa session par-dessus."))
         subprocess.run([exe, "--init"], check=True)
         shutil.copy2(data / "session.db", data / time.strftime("session-avant-import-%Y%m%d-%H%M%S.db"))
     has_db = (data / "session.db").exists()
@@ -293,14 +305,15 @@ def main():
         rows.append((kind, [position[kind], next_id, *values]))
         return next_id
 
-    print(f"{'Workspace':<18}{'Onglets':>8}{'Importés':>10}{'Pas PDF':>9}{'Doublons':>10}{'Absents':>9}")
+    heads = tr("Tabs Imported Not-PDF Duplicates Missing", "Onglets Importés Pas-PDF Doublons Absents").split()
+    print(f"{'Workspace':<18}{heads[0]:>8}{heads[1]:>10}{heads[2]:>9}{heads[3]:>11}{heads[4]:>9}")
     first_workspace = None
     for name, tabs in found:
         if name in existing:
-            print(f"{name:<18} déjà présent dans Leafstack, laissé tel quel")
+            print(f"{name:<18} " + tr("already in Leafstack, left as is", "déjà présent dans Leafstack, laissé tel quel"))
             continue
         if not any(pdf_path(t["url"]) for t in tabs):
-            print(f"{name:<18}{len(tabs):>8}   aucun PDF, ignoré")
+            print(f"{name:<18}{len(tabs):>8}   " + tr("no PDF, skipped", "aucun PDF, ignoré"))
             continue
         ws = add("workspace", name, None, 0)
         ws_row = rows[-1][1]
@@ -332,20 +345,22 @@ def main():
             if len(pair) == 2:
                 pair[0][4], pair[1][4] = pair[1][1], pair[0][1]
                 pair[1][-1] = 1  # moitié droite
-        print(f"{name:<18}{len(tabs):>8}{count:>10}{other:>9}{double:>10}{missing:>9}   {len(groups)} groupes")
+        print(f"{name:<18}{len(tabs):>8}{count:>10}{other:>9}{double:>11}{missing:>9}   "
+              + tr(f"{len(groups)} groups", f"{len(groups)} groupes"))
 
     if args.essai or not rows:
-        print("\nEssai : rien n'a été écrit." if args.essai else "\nRien de nouveau à importer.")
+        print("\n" + (tr("Dry run: nothing was written.", "Essai : rien n'a été écrit.") if args.essai
+                      else tr("Nothing new to import.", "Rien de nouveau à importer.")))
         return
     with db:
         # Le workspace vide créé au premier lancement n'a plus d'utilité.
-        db.execute("DELETE FROM workspace WHERE name = 'Principal' AND id NOT IN (SELECT workspace FROM tab)")
+        db.execute("DELETE FROM workspace WHERE name IN ('Principal', 'Main') AND id NOT IN (SELECT workspace FROM tab)")
         if first_workspace and not column("SELECT 1 FROM tab"):
             db.execute("UPDATE workspace SET current = 0")
             first_workspace[4] = 1
         for kind, values in rows:
             db.execute(f"INSERT INTO {kind} VALUES ({','.join('?' * len(values))})", values)
-    print("\nImport terminé. Edge n'a pas été modifié.")
+    print("\n" + tr("Import finished. Edge was not modified.", "Import terminé. Edge n'a pas été modifié."))
 
 
 if __name__ == "__main__":

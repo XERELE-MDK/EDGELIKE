@@ -1,4 +1,5 @@
 //! Dessin à main levée, gomme et texte dans la page.
+use crate::lang::tr;
 use crate::colors::rgba;
 use crate::mark::{Kind, Mark, P, smooth};
 use crate::tools::Tool;
@@ -145,12 +146,12 @@ impl PageView {
             .css_classes(["note"])
             .build();
         let hint = gtk4::Label::builder()
-            .label("Ctrl+Entrée pour ajouter, Échap pour annuler")
+            .label(tr("Ctrl+Enter to add, Esc to cancel", "Ctrl+Entrée pour ajouter, Échap pour annuler"))
             .css_classes(["dim-label"])
             .hexpand(true)
             .xalign(0.0)
             .build();
-        let ok = gtk4::Button::with_label("Ajouter");
+        let ok = gtk4::Button::with_label(tr("Add", "Ajouter"));
         let foot = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         foot.append(&hint);
         foot.append(&ok);

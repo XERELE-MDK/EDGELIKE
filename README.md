@@ -1,6 +1,6 @@
 # Leafstack
 
-A lightweight native PDF reader for Linux, built to replace Microsoft Edge for reading PDFs. Written in Rust with GTK 4 and MuPDF. The interface is in French.
+A lightweight native PDF reader for Linux, built to replace Microsoft Edge for reading PDFs. Written in Rust with GTK 4 and MuPDF. The interface is in English, or in French on a French system.
 
 ![A course with highlighted text, a pen drawing and a text note](docs/screenshots/annotate.png)
 
@@ -42,17 +42,17 @@ Requirements: a recent Rust toolchain, GTK 4.14 or later, GLib development tools
 tools/install.sh
 ```
 
-This installs the program in `~/.local/bin`, with its icon and menu entry. Add `--par-defaut` to also make it the default PDF reader.
+This installs the program in `~/.local/bin`, with its icon and menu entry. Add `--default` to also make it the default PDF reader.
 
 ## Import from Edge
 
 Close Leafstack first. The Edge profile is only read, never modified.
 
 ```bash
-python3 tools/import_edge.py --essai
+python3 tools/import_edge.py --dry-run
 ```
 
-`--essai` is a dry run; remove it to import.
+Remove `--dry-run` to import.
 
 ## Shortcuts
 

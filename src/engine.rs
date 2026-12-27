@@ -1,4 +1,5 @@
 //! Accès au PDF : rendu, sélection de texte, surlignage enregistré sans risque.
+use crate::lang::{tr, trf};
 use mupdf::pdf::{
     PdfAnnotation, PdfAnnotationType, PdfDocument, PdfObject, PdfPage, PdfWriteOptions,
 };
@@ -86,7 +87,7 @@ pub struct Bitmap {
 }
 
 fn utf8(path: &Path) -> Res<&str> {
-    path.to_str().ok_or_else(|| "chemin non UTF-8".into())
+    path.to_str().ok_or_else(|| tr("path is not UTF-8", "chemin non UTF-8").into())
 }
 
 fn annotation_count(doc: &PdfDocument, page: i32) -> Res<usize> {
@@ -101,7 +102,7 @@ impl Engine {
         let stamp = stamp(&path)?;
         let doc = PdfDocument::open(utf8(&path)?)?;
         if doc.needs_password()? {
-            return Err("PDF protégé par mot de passe : non géré par ce prototype".into());
+            return Err(tr("password-protected PDFs are not supported yet", "PDF protégé par mot de passe : non géré par ce prototype").into());
         }
         Ok(Self { path, doc, stamp, text: None })
     }
@@ -222,7 +223,7 @@ impl Engine {
         if self.text.as_ref().is_none_or(|t| t.0 != page) {
             self.text = Some((page, read_lines(&self.doc, page)?));
         }
-        let lines = &self.text.as_ref().ok_or("texte absent")?.1;
+        let lines = &self.text.as_ref().ok_or(tr("no text", "texte absent"))?.1;
         let o = self.doc.load_page(page)?.bounds()?;
         let at = |p: (f32, f32)| (p.0 + o.x0, p.1 + o.y0);
         let Some((start, end)) = span(lines, at(a), at(b), unit) else { return Ok(None) };
@@ -306,7 +307,7 @@ impl Engine {
                 _ => vec![],
             };
             if quads.is_empty() && matches!(m.kind, Kind::Highlight { .. }) {
-                return refuse("aucun texte à cet endroit");
+                return refuse(tr("no text here", "aucun texte à cet endroit"));
             }
             let dark = !quads.is_empty() && is_dark(&self.doc, page, &quads)?;
             areas.push((quads, dark));
@@ -327,7 +328,7 @@ impl Engine {
         self.check_unchanged()?;
         self.edit(page, |p| {
             let Some(a) = touched(p, &[at], REACH)?.pop() else {
-                return refuse("aucune annotation à cet endroit");
+                return refuse(tr("no annotation here", "aucune annotation à cet endroit"));
             };
             p.delete_annotation(a)?;
             Ok(-1)
@@ -344,7 +345,7 @@ impl Engine {
                     return Ok(-1);
                 }
             }
-            refuse("annotation introuvable")
+            refuse(tr("annotation not found", "annotation introuvable"))
         })
     }
 
@@ -367,7 +368,7 @@ impl Engine {
 
     fn check_unchanged(&self) -> Res<()> {
         if stamp(&self.path)? != self.stamp {
-            return refuse("le fichier a été modifié par un autre logiciel, changement annulé");
+            return refuse(tr("the file was modified by another program, change cancelled", "le fichier a été modifié par un autre logiciel, changement annulé"));
         }
         Ok(())
     }
@@ -384,7 +385,7 @@ impl Engine {
         let (before, delta) = {
             let doc = PdfDocument::open(utf8(tmp.path())?)?;
             if !doc.can_be_saved_incrementally() {
-                return refuse("ce PDF ne permet pas l'enregistrement incrémental");
+                return refuse(tr("this PDF does not allow incremental saving", "ce PDF ne permet pas l'enregistrement incrémental"));
             }
             let before = annotation_count(&doc, page)?;
             let mut p = doc.load_pdf_page(page)?;
@@ -400,13 +401,13 @@ impl Engine {
             if check.page_count()? != self.doc.page_count()?
                 || Some(annotation_count(&check, page)?) != before.checked_add_signed(delta)
             {
-                return Err("contrôle du fichier enregistré échoué, original intact".into());
+                return Err(tr("the saved file failed verification, original untouched", "contrôle du fichier enregistré échoué, original intact").into());
             }
         }
         // L'ajout est fait à la fin : le début doit rester l'original, octet pour octet.
         // C'est ce qui permet d'annuler en recoupant le fichier.
         if !starts_with(tmp.path(), &self.path)? {
-            return Err("contrôle du fichier enregistré échoué, original intact".into());
+            return Err(tr("the saved file failed verification, original untouched", "contrôle du fichier enregistré échoué, original intact").into());
         }
         let (before, len) = (self.stamp.key(), self.stamp.len);
         self.replace_with(tmp)?;
@@ -417,10 +418,10 @@ impl Engine {
     fn replace_with(&mut self, tmp: tempfile::NamedTempFile) -> Res<()> {
         File::open(tmp.path())?.sync_all()?;
         if stamp(&self.path)? != self.stamp {
-            return Err("le fichier a changé pendant l'enregistrement, original intact".into());
+            return Err(tr("the file changed while saving, original untouched", "le fichier a changé pendant l'enregistrement, original intact").into());
         }
         tmp.persist(&self.path)?;
-        File::open(self.path.parent().ok_or("dossier introuvable")?)?.sync_all()?;
+        File::open(self.path.parent().ok_or(tr("folder not found", "dossier introuvable"))?)?.sync_all()?;
         self.stamp = stamp(&self.path)?;
         self.doc = PdfDocument::open(utf8(&self.path)?)?;
         Ok(())
@@ -430,12 +431,12 @@ impl Engine {
     pub fn undo(&mut self, u: &Undo) -> Res<String> {
         self.check_unchanged()?;
         if self.stamp.key() != u.after || u.len == 0 || u.len >= self.stamp.len {
-            return refuse("le fichier a été modifié par un autre logiciel, annulation impossible");
+            return refuse(tr("the file was modified by another program, cannot undo", "le fichier a été modifié par un autre logiciel, annulation impossible"));
         }
         let tmp = self.temp_copy()?;
         File::options().write(true).open(tmp.path())?.set_len(u.len)?;
         if PdfDocument::open(utf8(tmp.path())?)?.page_count()? != self.doc.page_count()? {
-            return Err("contrôle du fichier annulé échoué, fichier intact".into());
+            return Err(tr("the undone file failed verification, file untouched", "contrôle du fichier annulé échoué, fichier intact").into());
         }
         self.replace_with(tmp)?;
         Ok(self.stamp.key())
@@ -446,7 +447,7 @@ impl Engine {
         let tmp = tempfile::Builder::new()
             .prefix(&format!("{TMP_PREFIX}{}-", std::process::id()))
             .suffix(".pdf")
-            .tempfile_in(self.path.parent().ok_or("dossier introuvable")?)?;
+            .tempfile_in(self.path.parent().ok_or(tr("folder not found", "dossier introuvable"))?)?;
         fs::copy(&self.path, tmp.path())?;
         Ok(tmp)
     }
@@ -649,7 +650,7 @@ fn write_mark(p: &mut PdfPage, m: &Mark, quads: Vec<Quad>, dark: bool, o: P) -> 
 fn raise_top(annot: &PdfObject, by: f32) -> Res<()> {
     let mut form = annot.try_clone()?;
     for key in ["AP", "N"] {
-        form = form.get_dict(key)?.ok_or("apparence du texte introuvable")?;
+        form = form.get_dict(key)?.ok_or(tr("text appearance not found", "apparence du texte introuvable"))?;
     }
     // Page tournée : le haut du texte n'est pas celui du cadre.
     let turned = match form.get_dict("Matrix")? {
@@ -664,7 +665,7 @@ fn raise_top(annot: &PdfObject, by: f32) -> Res<()> {
     }
     for (object, key) in [(annot, "Rect"), (&form, "BBox")] {
         let Some(mut r) = object.get_dict(key)? else { continue };
-        let top = r.get_array(3)?.ok_or("cadre du texte illisible")?.as_float()?;
+        let top = r.get_array(3)?.ok_or(tr("unreadable text frame", "cadre du texte illisible"))?.as_float()?;
         r.array_put(3, PdfObject::new_real(top + by)?)?;
     }
     // Le dessin se limite aussi lui-même : « x y largeur hauteur re W n » au début.
@@ -727,7 +728,7 @@ fn is_dark(doc: &PdfDocument, page: i32, quads: &[Quad]) -> Res<bool> {
 fn set_blend(annot: &PdfObject, mode: &str) -> Res<()> {
     let mut states = annot.try_clone()?;
     for key in ["AP", "N", "Resources", "ExtGState"] {
-        states = states.get_dict(key)?.ok_or("apparence du surlignage introuvable")?;
+        states = states.get_dict(key)?.ok_or(tr("highlight appearance not found", "apparence du surlignage introuvable"))?;
     }
     for i in 0..states.dict_len()? {
         if let Some(mut state) = states.get_dict_val(i as i32)? {
@@ -756,10 +757,10 @@ pub fn adopt_old_data() -> Res<()> {
         .flatten()
         .any(|p| fs::read_link(p.path().join("exe")).is_ok_and(is_old));
     if running {
-        return Err("Ferme d'abord EDGELIKE, puis relance Leafstack : il reprendra tes onglets.".into());
+        return Err(tr("Close EDGELIKE first, then start Leafstack again: it will bring your tabs over.", "Ferme d'abord EDGELIKE, puis relance Leafstack : il reprendra tes onglets.").into());
     }
     fs::rename(&old, &new)?;
-    eprintln!("Données d'EDGELIKE reprises dans {}", new.display());
+    eprintln!("{}", trf!("EDGELIKE data moved to {}", "Données d'EDGELIKE reprises dans {}", new.display()));
     Ok(())
 }
 
@@ -773,7 +774,7 @@ fn data_base() -> Res<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .ok_or("HOME non défini")?;
+        .ok_or(tr("HOME is not set", "HOME non défini"))?;
     Ok(base)
 }
 

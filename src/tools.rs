@@ -1,4 +1,5 @@
 //! Outils d'annotation : boutons de la barre de titre et petite barre d'options.
+use crate::lang::tr;
 use crate::app::App;
 use crate::colors::{MARKERS, swatches};
 use gtk4::{glib, prelude::*};
@@ -75,10 +76,10 @@ impl ToolBar {
         };
         Self {
             buttons: [
-                button(Tool::Marker, "leafstack-marker-symbolic", "Surligneur (Ctrl+H)"),
-                button(Tool::Pen, "leafstack-pen-symbolic", "Stylo (Ctrl+J)"),
-                button(Tool::Eraser, "leafstack-eraser-symbolic", "Gomme (Ctrl+K)"),
-                button(Tool::Text, "leafstack-text-symbolic", "Texte (Ctrl+L)"),
+                button(Tool::Marker, "leafstack-marker-symbolic", tr("Highlighter (Ctrl+H)", "Surligneur (Ctrl+H)")),
+                button(Tool::Pen, "leafstack-pen-symbolic", tr("Pen (Ctrl+J)", "Stylo (Ctrl+J)")),
+                button(Tool::Eraser, "leafstack-eraser-symbolic", tr("Eraser (Ctrl+K)", "Gomme (Ctrl+K)")),
+                button(Tool::Text, "leafstack-text-symbolic", tr("Text (Ctrl+L)", "Texte (Ctrl+L)")),
             ],
             options: gtk4::Box::builder()
                 .spacing(8)
@@ -160,26 +161,26 @@ impl ToolBar {
                     c.marker = rgb;
                     a.set_colors(c);
                 });
-                size(MARKER, now.marker_width, "Épaisseur hors du texte", |t, v| t.marker_width = v);
+                size(MARKER, now.marker_width, tr("Width outside text", "Épaisseur hors du texte"), |t, v| t.marker_width = v);
             }
             Tool::Pen => {
                 colors(&INKS, now.pen, |a, rgb| {
                     a.set_tool_settings(Tools { pen: rgb, ..a.tool_settings.get() });
                 });
-                size(PEN, now.pen_width, "Épaisseur", |t, v| t.pen_width = v);
+                size(PEN, now.pen_width, tr("Width", "Épaisseur"), |t, v| t.pen_width = v);
             }
             Tool::Text => {
                 colors(&INKS, now.text, |a, rgb| {
                     a.set_tool_settings(Tools { text: rgb, ..a.tool_settings.get() });
                 });
-                size(TEXT, now.text_size, "Taille du texte", |t, v| t.text_size = v);
-                hint("Clique dans la page");
+                size(TEXT, now.text_size, tr("Text size", "Taille du texte"), |t, v| t.text_size = v);
+                hint(tr("Click on the page", "Clique dans la page"));
             }
-            Tool::Eraser => hint("Passe sur un dessin, un surlignage ou un texte"),
+            Tool::Eraser => hint(tr("Drag over a drawing, a highlight or a note", "Passe sur un dessin, un surlignage ou un texte")),
         }
         let close = gtk4::Button::builder()
             .icon_name("leafstack-close-symbolic")
-            .tooltip_text("Ranger l'outil (Échap)")
+            .tooltip_text(tr("Put the tool away (Esc)", "Ranger l'outil (Échap)"))
             .has_frame(false)
             .css_classes(["mini"])
             .build();

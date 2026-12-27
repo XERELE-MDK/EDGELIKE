@@ -1,5 +1,6 @@
 //! Barre d'onglets verticale : étroite au repos, ouverte par-dessus le PDF au
 //! survol, ou fixée à côté avec l'épingle.
+use crate::lang::{tr, trf};
 use crate::app::{App, Entry, Tab, dragged};
 use crate::colors;
 use gtk4::{gdk, glib, prelude::*};
@@ -82,13 +83,13 @@ impl Sidebar {
             .build();
         let pin = gtk4::ToggleButton::builder()
             .icon_name("leafstack-pin-symbolic")
-            .tooltip_text("Garder la barre ouverte (Ctrl+B)")
+            .tooltip_text(tr("Keep the sidebar open (Ctrl+B)", "Garder la barre ouverte (Ctrl+B)"))
             .has_frame(false)
             .halign(gtk4::Align::End)
             .css_classes(["mini"])
             .build();
         let plus = gtk4::Image::from_icon_name("leafstack-plus-symbolic");
-        let text = gtk4::Label::builder().label("Ouvrir un PDF").xalign(0.0).hexpand(true).build();
+        let text = gtk4::Label::builder().label(tr("Open a PDF", "Ouvrir un PDF")).xalign(0.0).hexpand(true).build();
         let key = gtk4::Label::builder().label("Ctrl+T").css_classes(["dim-label"]).build();
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         row.append(&plus);
@@ -386,7 +387,7 @@ impl Sidebar {
                 .halign(gtk4::Align::Start)
                 .valign(gtk4::Align::Center)
                 .hexpand(true)
-                .tooltip_text(format!("{} ({} PDF)", g.name, tabs.len()))
+                .tooltip_text(trf!("{} ({})", "{} ({} PDF)", g.name, tabs.len()))
                 .css_classes(["pill".to_string(), format!("g{}", g.color)])
                 .build();
             let fold = with(app, move |a| a.change_group(id, |g| g.collapsed = !g.collapsed));
@@ -395,10 +396,10 @@ impl Sidebar {
             head.append(&pill);
             let add = icon_button(
                 "leafstack-plus-symbolic",
-                "Ouvrir un PDF dans ce groupe",
+                tr("Open a PDF in this group", "Ouvrir un PDF dans ce groupe"),
                 with(app, move |a| a.choose_files(Some(id))),
             );
-            let pen = icon_button("leafstack-edit-symbolic", "Nom et couleur du groupe", || {});
+            let pen = icon_button("leafstack-edit-symbolic", tr("Group name and colour", "Nom et couleur du groupe"), || {});
             let (a, h) = (Rc::downgrade(app), head.downgrade());
             pen.connect_clicked(move |_| {
                 if let (Some(a), Some(h)) = (a.upgrade(), h.upgrade()) {
@@ -451,7 +452,7 @@ impl Sidebar {
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
         // La croix prend la place de l'icône au survol : le nom garde toute la largeur.
-        let close = icon_button("leafstack-close-symbolic", "Fermer (Ctrl+W)", with(app, move |a| {
+        let close = icon_button("leafstack-close-symbolic", tr("Close (Ctrl+W)", "Fermer (Ctrl+W)"), with(app, move |a| {
             if a.sidebar.settled.get() {
                 a.close_tab(id);
             } else {
@@ -554,8 +555,8 @@ impl Sidebar {
     fn tab_menu(&self, app: &Rc<App>, id: i64, at: &gtk4::Box) {
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let mut items: Vec<(String, Box<dyn Fn(&Rc<App>)>)> = vec![
-            ("Ouvrir à côté (split)".into(), Box::new(move |a| a.show_beside(id))),
-            ("Nouveau groupe".into(), Box::new(move |a| a.new_group(id))),
+            (tr("Open side by side", "Ouvrir à côté (split)").into(), Box::new(move |a| a.show_beside(id))),
+            (tr("New group", "Nouveau groupe").into(), Box::new(move |a| a.new_group(id))),
         ];
         {
             let m = app.model.borrow();
@@ -563,22 +564,22 @@ impl Sidebar {
             for g in m.groups.iter().filter(|g| g.workspace == m.current && Some(g.id) != group) {
                 let gid = g.id;
                 items.push((
-                    format!("Vers le groupe « {} »", g.name),
+                    trf!("Move to group “{}”", "Vers le groupe « {} »", g.name),
                     Box::new(move |a| a.move_tab(id, Some(gid), None)),
                 ));
             }
             if group.is_some() {
-                items.push(("Sortir du groupe".into(), Box::new(move |a| a.move_tab(id, None, None))));
+                items.push((tr("Remove from group", "Sortir du groupe").into(), Box::new(move |a| a.move_tab(id, None, None))));
             }
             for w in m.workspaces.iter().filter(|w| w.id != m.current) {
                 let wid = w.id;
                 items.push((
-                    format!("Vers le workspace « {} »", w.name),
+                    trf!("Move to workspace “{}”", "Vers le workspace « {} »", w.name),
                     Box::new(move |a| a.send_to_workspace(id, wid)),
                 ));
             }
         }
-        items.push(("Fermer".into(), Box::new(move |a| a.close_tab(id))));
+        items.push((tr("Close", "Fermer").into(), Box::new(move |a| a.close_tab(id))));
         let pop = self.popup(app, at, &content);
         for (text, f) in items {
             let b = text_button(&text);
@@ -609,7 +610,7 @@ impl Sidebar {
             }
         });
         content.append(&row);
-        let dissolve = text_button("Dissoudre le groupe (garde les PDF)");
+        let dissolve = text_button(tr("Ungroup (keeps the PDFs)", "Dissoudre le groupe (garde les PDF)"));
         content.append(&dissolve);
         let pop = self.popup(app, at, &content);
         let p = pop.downgrade();
@@ -674,11 +675,11 @@ fn workspace_menu(app: &Rc<App>, m: &crate::app::Model) -> gtk4::Popover {
         let id = w.id;
         let count = m.tabs.iter().filter(|t| t.workspace == id).count();
         let mark = if id == m.current { "●" } else { "○" };
-        let text = format!("{mark} {} · {count} PDF", w.name);
+        let text = trf!("{mark} {} ({count})", "{mark} {} · {count} PDF", w.name);
         content.append(&button(&text, Box::new(move |a| a.show_workspace(id))));
     }
     content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-    let entry = gtk4::Entry::builder().placeholder_text("Nom").build();
+    let entry = gtk4::Entry::builder().placeholder_text(tr("Name", "Nom")).build();
     content.append(&entry);
     let name = {
         let e = entry.downgrade();
@@ -686,19 +687,19 @@ fn workspace_menu(app: &Rc<App>, m: &crate::app::Model) -> gtk4::Popover {
     };
     let n = name.clone();
     content.append(&button(
-        "Créer un workspace avec ce nom",
+        tr("Create a workspace with this name", "Créer un workspace avec ce nom"),
         Box::new(move |a| {
             n().inspect(|n| a.new_workspace(n));
         }),
     ));
     content.append(&button(
-        "Renommer le workspace actuel",
+        tr("Rename the current workspace", "Renommer le workspace actuel"),
         Box::new(move |a| {
             name().inspect(|n| a.rename_workspace(n));
         }),
     ));
     if m.workspaces.len() > 1 && !m.tabs.iter().any(|t| t.workspace == m.current) {
-        content.append(&button("Supprimer ce workspace vide", Box::new(|a| a.delete_workspace())));
+        content.append(&button(tr("Delete this empty workspace", "Supprimer ce workspace vide"), Box::new(|a| a.delete_workspace())));
     }
     pop
 }

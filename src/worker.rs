@@ -1,5 +1,6 @@
 //! Un processus par PDF. Il s'arrête après une période d'inactivité (veille)
 //! et redémarre à la demande suivante ; un crash n'atteint pas la fenêtre.
+use crate::lang::{tr, trf};
 use crate::mark::{Kind, Mark, P, pack_all, unpack_all};
 use crate::engine::{Bitmap, Engine, Hit, Link, Refused, Res, Selection, Undo, Unit};
 use std::collections::VecDeque;
@@ -84,13 +85,13 @@ pub fn child_main(path: &Path) -> Res<()> {
                 }),
                 b'A' => match unpack_all(page as usize, &id) {
                     Some(marks) => en.add_marks(page, &marks).map(pack_some),
-                    None => Err("annotation illisible".into()),
+                    None => Err(tr("unreadable annotation", "annotation illisible").into()),
                 },
                 b'X' => en.delete_id(page, &id).map(|u| pack_undo(&u)),
                 b'E' => en.erase(page, &unpack_path(&id), args[0]).map(pack_some),
                 b'U' => match unpack_undo(id.as_bytes()) {
                     Some(u) => en.undo(&u).map(String::into_bytes),
-                    None => Err("annulation illisible".into()),
+                    None => Err(tr("unreadable undo", "annulation illisible").into()),
                 },
                 b'T' => {
                     let unit = [Unit::Char, Unit::Word, Unit::Line][args[4] as usize % 3];
@@ -98,7 +99,7 @@ pub fn child_main(path: &Path) -> Res<()> {
                         .map(|s| s.map_or(vec![], |s| pack_selection(&s)))
                 }
                 b'L' => en.links(page).map(|links| pack_links(&links)),
-                _ => Err("commande inconnue".into()),
+                _ => Err(tr("unknown command", "commande inconnue").into()),
             },
         };
         let (status, data) = match reply {
@@ -456,7 +457,7 @@ fn run(
                         }
                         Some(s) => break Job::Undo(s.page, s.undo.clone()),
                         None => {
-                            let _ = events.send_blocking(Event::Failed("rien à annuler".into()));
+                            let _ = events.send_blocking(Event::Failed(tr("nothing to undo", "rien à annuler").into()));
                             continue;
                         }
                     },
@@ -547,7 +548,7 @@ fn run(
                     let _ = dead.child.kill();
                     let _ = dead.child.wait();
                 }
-                Event::Failed(format!("processus de rendu interrompu ({e})"))
+                Event::Failed(trf!("the rendering process stopped ({e})", "processus de rendu interrompu ({e})"))
             }
             Ok(Err((status, e))) => match job {
                 Job::Add(m) if status == 2 => Event::Refused(m, e),

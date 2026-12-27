@@ -1,4 +1,5 @@
 //! Vue split : barre de chaque moitié et choix du PDF à y mettre.
+use crate::lang::tr;
 use crate::app::{App, Tab};
 use crate::engine::simplify;
 use gtk4::{glib, prelude::*};
@@ -23,15 +24,15 @@ impl PaneBar {
         let choose = gtk4::Button::builder()
             .child(&inner)
             .has_frame(false)
-            .tooltip_text("Mettre un autre PDF ici")
+            .tooltip_text(tr("Show another PDF here", "Mettre un autre PDF ici"))
             .build();
         let space = gtk4::Box::builder().hexpand(true).build();
         let page = gtk4::Label::builder().css_classes(["dim-label"]).build();
         let icon = |name: &str, tip: &str| {
             gtk4::Button::builder().icon_name(name).tooltip_text(tip).has_frame(false).build()
         };
-        let swap = icon("leafstack-swap-symbolic", "Échanger la gauche et la droite");
-        let expand = icon("leafstack-expand-symbolic", "Garder seulement ce PDF (quitte la vue split)");
+        let swap = icon("leafstack-swap-symbolic", tr("Swap left and right", "Échanger la gauche et la droite"));
+        let expand = icon("leafstack-expand-symbolic", tr("Keep only this PDF (leaves split view)", "Garder seulement ce PDF (quitte la vue split)"));
         let root = gtk4::Box::builder().spacing(4).css_classes(["pane-bar"]).visible(false).build();
         root.append(&choose);
         root.append(&space);
@@ -100,7 +101,7 @@ pub fn choose_tab(app: &Rc<App>, at: &impl IsA<gtk4::Widget>, right: bool) {
         }
     }
     let entry = gtk4::SearchEntry::builder()
-        .placeholder_text(if right { "PDF à mettre à droite" } else { "PDF à mettre à gauche" })
+        .placeholder_text(if right { tr("PDF to show on the right", "PDF à mettre à droite") } else { tr("PDF to show on the left", "PDF à mettre à gauche") })
         .build();
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -114,7 +115,7 @@ pub fn choose_tab(app: &Rc<App>, at: &impl IsA<gtk4::Widget>, right: bool) {
         .build();
     content.append(&entry);
     content.append(&scroll);
-    let none = gtk4::Label::builder().label("Aucun autre PDF ici").css_classes(["dim-label"]).build();
+    let none = gtk4::Label::builder().label(tr("No other PDF here", "Aucun autre PDF ici")).css_classes(["dim-label"]).build();
     list.set_placeholder(Some(&none));
 
     let filter = entry.clone();

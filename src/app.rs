@@ -1,4 +1,5 @@
 //! Fenêtre principale : workspaces, groupes, onglets, vue split et enregistrement.
+use crate::lang::{tr, trf};
 use crate::address::Address;
 use crate::colors::{self, Colors};
 use crate::session::{Group, Session, Store, TabRow, TabState, Workspace};
@@ -266,7 +267,7 @@ impl App {
         let address = Address::new();
         let split = gtk4::Button::builder()
             .icon_name("leafstack-split-symbolic")
-            .tooltip_text("Vue split (Ctrl+D)")
+            .tooltip_text(tr("Split view (Ctrl+D)", "Vue split (Ctrl+D)"))
             .build();
         let sidebar = Sidebar::new(&reading);
         let header = gtk4::HeaderBar::builder().title_widget(&address.root).build();
@@ -280,19 +281,19 @@ impl App {
         header.pack_start(&sidebar.workspace_button);
         header.pack_start(&toc.button);
         let page_entry = gtk4::Entry::builder().width_chars(4).max_width_chars(4).xalign(0.5).build();
-        page_entry.set_tooltip_text(Some("Aller à la page"));
+        page_entry.set_tooltip_text(Some(tr("Go to page", "Aller à la page")));
         let page_total = gtk4::Label::new(None);
         let icon = |name: &str, tip: &str| {
             gtk4::Button::builder().icon_name(name).tooltip_text(tip).has_frame(false).build()
         };
         let zoom = [
-            icon("leafstack-minus-symbolic", "Réduire (Ctrl -)"),
-            icon("leafstack-plus-symbolic", "Agrandir (Ctrl +)"),
-            icon("leafstack-fit-symbolic", "Ajuster à la largeur (Ctrl 0)"),
+            icon("leafstack-minus-symbolic", tr("Zoom out (Ctrl -)", "Réduire (Ctrl -)")),
+            icon("leafstack-plus-symbolic", tr("Zoom in (Ctrl +)", "Agrandir (Ctrl +)")),
+            icon("leafstack-fit-symbolic", tr("Fit width (Ctrl 0)", "Ajuster à la largeur (Ctrl 0)")),
         ];
         let palette = gtk4::MenuButton::builder()
             .icon_name("leafstack-colors-symbolic")
-            .tooltip_text("Couleurs")
+            .tooltip_text(tr("Colours", "Couleurs"))
             .build();
         header.pack_end(&palette);
         tools.buttons.iter().rev().for_each(|(_, b)| header.pack_end(b));
@@ -316,7 +317,7 @@ impl App {
             match Store::open() {
                 Ok((s, session, p)) => (store, saved, pending) = (Some(s), session, p),
                 Err(e) => {
-                    let msg = format!("Attention, session non enregistrée : {e}");
+                    let msg = trf!("Warning, session not saved: {e}", "Attention, session non enregistrée : {e}");
                     eprintln!("{msg}");
                     status.add_css_class("error");
                     status.set_text(&msg);
@@ -324,7 +325,7 @@ impl App {
             }
         }
         if saved.workspaces.is_empty() {
-            saved.workspaces.push(Workspace { id: 1, name: "Principal".into(), active: None });
+            saved.workspaces.push(Workspace { id: 1, name: tr("Main", "Principal").into(), active: None });
             saved.current = 1;
         }
         let ids = saved.workspaces.iter().map(|w| w.id);
@@ -536,7 +537,7 @@ impl App {
             gdk::Key::c | gdk::Key::z if self.typing() => return glib::Propagation::Proceed,
             gdk::Key::c => {
                 if view.as_ref().is_some_and(|v| v.copy()) {
-                    self.status.set_text("Texte copié");
+                    self.status.set_text(tr("Text copied", "Texte copié"));
                 }
             }
             gdk::Key::z => {
@@ -616,9 +617,9 @@ impl App {
             &file,
             gio::Cancellable::NONE,
             move |r| match r {
-                Ok(()) => status.set_text("Envoyé à l'imprimante"),
+                Ok(()) => status.set_text(tr("Sent to the printer", "Envoyé à l'imprimante")),
                 Err(e) if e.matches(gtk4::DialogError::Dismissed) => {}
-                Err(e) => status.set_text(&format!("Impression impossible : {e}")),
+                Err(e) => status.set_text(&trf!("Printing failed: {e}", "Impression impossible : {e}")),
             },
         );
     }
@@ -629,7 +630,7 @@ impl App {
         let filter = gtk4::FileFilter::new();
         filter.set_name(Some("PDF"));
         filter.add_mime_type("application/pdf");
-        let dialog = gtk4::FileDialog::builder().title("Ouvrir des PDF").default_filter(&filter).build();
+        let dialog = gtk4::FileDialog::builder().title(tr("Open PDFs", "Ouvrir des PDF")).default_filter(&filter).build();
         let a = Rc::downgrade(self);
         dialog.open_multiple(Some(&self.win), gio::Cancellable::NONE, move |r| {
             let Some(a) = a.upgrade() else { return };
@@ -640,7 +641,7 @@ impl App {
                     .filter_map(|f| f.path())
                     .for_each(|p| a.open(&p, group)),
                 Err(e) if e.matches(gtk4::DialogError::Dismissed) => {}
-                Err(e) => a.status.set_text(&format!("Choix de fichier impossible : {e}")),
+                Err(e) => a.status.set_text(&trf!("File selection failed: {e}", "Choix de fichier impossible : {e}")),
             }
         });
     }
@@ -649,7 +650,7 @@ impl App {
     pub fn open(self: &Rc<Self>, path: &Path, group: Option<i64>) {
         let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
         let Some(path) = full.to_str().map(String::from) else {
-            self.status.set_text("Chemin non UTF-8 : non géré");
+            self.status.set_text(tr("Path is not UTF-8: not supported", "Chemin non UTF-8 : non géré"));
             return;
         };
         let known = self.model.borrow().tabs.iter().find(|t| t.path == path).map(|t| t.id);
@@ -739,7 +740,7 @@ impl App {
                 let is_state = matches!(event, Event::Awake(_));
                 let is_info = matches!(event, Event::Sizes(..) | Event::Outline(_));
                 if let Some(msg) = v.on_event(event) {
-                    let msg = format!("{name} : {msg}");
+                    let msg = trf!("{name}: {msg}", "{name} : {msg}");
                     eprintln!("{msg}");
                     // Le nombre de pages est déjà dans la barre de titre.
                     if !is_info {
@@ -757,7 +758,7 @@ impl App {
                     a.sidebar.mark_awake(id, v.is_awake());
                 }
                 if is_page && std::mem::take(&mut first_page) {
-                    eprintln!("{name} : première page prête en {:?}", a.started.elapsed());
+                    eprintln!("{}", trf!("{name}: first page ready in {:?}", "{name} : première page prête en {:?}", a.started.elapsed()));
                     if a.bench {
                         run_bench(&v, v.adjustment());
                     }
@@ -791,7 +792,7 @@ impl App {
         if !self.page_entry.has_focus() && self.page_entry.focus_child().is_none() {
             self.page_entry.set_text(&(t.view.position().0 + 1).to_string());
         }
-        self.page_total.set_text(&format!("sur {}", t.view.page_count()));
+        self.page_total.set_text(&trf!("of {}", "sur {}", t.view.page_count()));
     }
 
     pub fn select(self: &Rc<Self>, id: i64) {
@@ -1001,7 +1002,7 @@ impl App {
             let mut m = self.model.borrow_mut();
             let (id, workspace) = (m.new_id(), m.current);
             let color = m.groups.len() % colors::GROUPS.len();
-            m.groups.push(Group { id, workspace, name: "Groupe".into(), color, collapsed: false });
+            m.groups.push(Group { id, workspace, name: tr("Group", "Groupe").into(), color, collapsed: false });
             let pair = m.joined(tab);
             for t in m.tabs.iter_mut().filter(|t| t.id == tab || Some(t.id) == pair) {
                 t.group = Some(id);
@@ -1109,7 +1110,7 @@ impl App {
         }
         if want[0].is_none() {
             self.slots[0].append(
-                &gtk4::Label::builder().label("Ctrl+O pour ouvrir un PDF").hexpand(true).build(),
+                &gtk4::Label::builder().label(tr("Press Ctrl+O to open a PDF", "Ctrl+O pour ouvrir un PDF")).hexpand(true).build(),
             );
         }
         let split = want[1].is_some();
@@ -1260,10 +1261,9 @@ fn run_bench(view: &PageView, adj: gtk4::Adjustment) {
         }
         gaps.sort_by(f64::total_cmp);
         let n = gaps.len();
-        eprintln!(
-            "bench : {n} images, médiane {:.1} ms, p99 {:.1} ms, max {:.1} ms, page en attente sur {blank} images",
+        eprintln!("{}", trf!("bench: {n} frames, median {:.1} ms, p99 {:.1} ms, max {:.1} ms, page missing on {blank} frames", "bench : {n} images, médiane {:.1} ms, p99 {:.1} ms, max {:.1} ms, page en attente sur {blank} images",
             gaps[n / 2], gaps[n * 99 / 100], gaps[n - 1]
-        );
+        ));
         glib::ControlFlow::Break
     });
 }

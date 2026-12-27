@@ -1,5 +1,6 @@
 //! Session et surlignages en attente, dans SQLite.
 //! Un fil dédié écrit : attendre le disque ne bloque jamais la fenêtre.
+use crate::lang::{tr, trf};
 use crate::colors::Colors;
 use crate::engine::{Res, adopt_old_data, data_dir};
 use crate::mark::{Kind, Mark};
@@ -83,7 +84,7 @@ impl Store {
         db.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > 4 {
-            return Err("session créée par une version plus récente".into());
+            return Err(tr("this session was created by a newer version", "session créée par une version plus récente").into());
         }
         if version == 0 {
             let t = db.transaction()?;
@@ -151,7 +152,7 @@ impl Store {
                         let page = r.get::<_, i64>(2)? as usize;
                         pending.push((r.get(0)?, Mark { id, page, color: r.get(3)?, kind }));
                     }
-                    None => eprintln!("annotation en attente illisible : {id}"),
+                    None => eprintln!("{}", trf!("unreadable pending annotation: {id}", "annotation en attente illisible : {id}")),
                 }
             }
         }
@@ -277,7 +278,7 @@ impl Drop for Store {
 fn write_loop(mut db: Connection, rx: Receiver<Msg>) {
     for msg in rx {
         if let Err(e) = write(&mut db, msg) {
-            eprintln!("session non enregistrée : {e}");
+            eprintln!("{}", trf!("session not saved: {e}", "session non enregistrée : {e}"));
         }
     }
 }

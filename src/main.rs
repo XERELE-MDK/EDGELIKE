@@ -3,6 +3,7 @@ mod app;
 mod colors;
 mod draw;
 mod engine;
+mod lang;
 mod mark;
 mod search;
 mod select;
@@ -14,14 +15,21 @@ mod tools;
 mod view;
 mod worker;
 
+use crate::lang::{tr, trf};
 use gtk4::{gio, glib, prelude::*};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-const USAGE: &str = "Usage : leafstack [fichier.pdf …]\n        leafstack --bench fichier.pdf\n        \
-    leafstack --highlight fichier.pdf page x0 y0 x1 y1   (points PDF, page à partir de 1)";
+fn usage() -> &'static str {
+    tr(
+        "Usage: leafstack [file.pdf …]\n       leafstack --bench file.pdf\n       \
+         leafstack --highlight file.pdf page x0 y0 x1 y1   (PDF points, first page is 1)",
+        "Usage : leafstack [fichier.pdf …]\n        leafstack --bench fichier.pdf\n        \
+         leafstack --highlight fichier.pdf page x0 y0 x1 y1   (points PDF, page à partir de 1)",
+    )
+}
 
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,7 +42,7 @@ fn main() -> glib::ExitCode {
         ref files if files.iter().all(|f| !f.starts_with("--")) => {
             return window(files.iter().map(PathBuf::from).collect(), false);
         }
-        _ => Err(USAGE.into()),
+        _ => Err(usage().into()),
     };
     match result {
         Ok(()) => glib::ExitCode::SUCCESS,
@@ -53,7 +61,7 @@ fn highlight(file: &str, a: &[&str]) -> engine::Res<()> {
     let color = colors::Colors::default().marker;
     let m = mark::Mark { id: view::new_id(), page: page as usize - 1, color, kind };
     engine::Engine::open(Path::new(file))?.add_marks(page - 1, &[m])?;
-    println!("Surligné en {:?}", t.elapsed());
+    println!("{}", trf!("Highlighted in {:?}", "Surligné en {:?}", t.elapsed()));
     Ok(())
 }
 
@@ -68,9 +76,9 @@ fn explain(message: &str) -> glib::ExitCode {
     gtk.connect_activate(move |gtk| {
         let hold = gtk.hold();
         let dialog = gtk4::AlertDialog::builder()
-            .message("Leafstack ne peut pas démarrer")
+            .message(tr("Leafstack cannot start", "Leafstack ne peut pas démarrer"))
             .detail(&text)
-            .buttons(["D'accord"])
+            .buttons([tr("OK", "D'accord")])
             .build();
         dialog.choose(gtk4::Window::NONE, gio::Cancellable::NONE, move |_| drop(hold));
     });
@@ -110,7 +118,7 @@ fn load_icons() {
     let data = glib::Bytes::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/icons.gresource")));
     match gio::Resource::from_data(&data) {
         Ok(r) => gio::resources_register(&r),
-        Err(e) => eprintln!("icônes illisibles : {e}"),
+        Err(e) => eprintln!("{}", trf!("unreadable icons: {e}", "icônes illisibles : {e}")),
     }
     if let Some(d) = gtk4::gdk::Display::default() {
         gtk4::IconTheme::for_display(&d).add_resource_path("/dev/leafstack/icons");

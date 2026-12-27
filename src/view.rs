@@ -1,4 +1,5 @@
 //! Zone de lecture : ne dessine et ne garde en mémoire que les pages proches.
+use crate::lang::{tr, trf};
 use crate::engine::{Hit, Link, Selection};
 use crate::session::TabState;
 use crate::mark::{Kind, Mark};
@@ -106,8 +107,8 @@ pub(crate) mod imp {
         fn snapshot(&self, snap: &gtk4::Snapshot) {
             let view = self.obj();
             if let Some(e) = self.error.borrow().as_ref() {
-                let text = format!(
-                    "Impossible d'ouvrir ce PDF\n{}\n{e}\n\nNouvel essai au prochain affichage de l'onglet.",
+                let text = trf!(
+                    "Cannot open this PDF\n{}\n{e}\n\nIt will be tried again the next time you open this tab.", "Impossible d'ouvrir ce PDF\n{}\n{e}\n\nNouvel essai au prochain affichage de l'onglet.",
                     self.saved.borrow().path
                 );
                 let layout = view.create_pango_layout(Some(&text));
@@ -564,13 +565,13 @@ impl PageView {
                 }
                 self.renew(page);
                 if marks.iter().any(|m| matches!(m.kind, Kind::Highlight { .. })) {
-                    return Some(format!("Page {} : surlignage enregistré", page + 1));
+                    return Some(trf!("Page {}: highlight saved", "Page {} : surlignage enregistré", page + 1));
                 }
             }
             Event::Undone(page, ids) => {
                 s.drafts.borrow_mut().retain(|(m, _)| !ids.contains(&m.id));
                 self.renew(page);
-                return Some(format!("Page {} : modification annulée", page + 1));
+                return Some(trf!("Page {}: change undone", "Page {} : modification annulée", page + 1));
             }
             Event::Selected(page, found, done) => return self.selected(page, found, done),
             Event::Links(page, links) => {
@@ -587,7 +588,7 @@ impl PageView {
             Event::Deleted(page) => {
                 self.renew(page);
                 if s.tool.get() != Tool::Eraser {
-                    return Some(format!("Page {} : annotation supprimée", page + 1));
+                    return Some(trf!("Page {}: annotation removed", "Page {} : annotation supprimée", page + 1));
                 }
             }
             Event::Failed(e) if s.sizes.borrow().is_empty() => {
@@ -623,7 +624,7 @@ impl PageView {
     }
 
     fn mark_menu(&self, page: usize, at: (f32, f32), kind: u8) {
-        let what = ["", "Supprimer le surlignage", "Supprimer le dessin", "Supprimer le texte"];
+        let what = ["", tr("Remove highlight", "Supprimer le surlignage"), tr("Remove drawing", "Supprimer le dessin"), tr("Remove text", "Supprimer le texte")];
         let text = what[usize::from(kind).min(3)];
         let button = gtk4::Button::builder().label(text).has_frame(false).build();
         let (px, py, ..) = self.page_rect(page);

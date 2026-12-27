@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
+# Installs Leafstack for the current user, without sudo (messages follow the system language).
 # Installe Leafstack pour l'utilisateur courant (sans sudo).
 #   tools/install.sh               programme, icône et entrée de menu
-#   tools/install.sh --par-defaut  en plus, ouvre les PDF avec Leafstack
+#   tools/install.sh --default     en plus, ouvre les PDF avec Leafstack (ou --par-defaut)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+say() { # anglais, français
+    case "${LEAFSTACK_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
+        fr | fr_*) echo "$2" ;;
+        *) echo "$1" ;;
+    esac
+}
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin/leafstack"
 
@@ -38,13 +45,13 @@ if [[ -e "$data/applications/$old_id.desktop" || -e "$HOME/.local/bin/edgelike" 
         "$data/icons/hicolor/scalable/apps/$old_id.svg" \
         "$data"/icons/hicolor/{48x48,128x128,256x256}/apps/"$old_id.png"
     update-desktop-database "$data/applications" 2>/dev/null || true
-    echo "Ancien programme EDGELIKE retiré."
+    say "Removed the old EDGELIKE program." "Ancien programme EDGELIKE retiré."
 fi
-echo "Installé : $bin"
+say "Installed: $bin" "Installé : $bin"
 
-if [[ "${1:-}" == "--par-defaut" ]]; then
+if [[ "${1:-}" == "--default" || "${1:-}" == "--par-defaut" ]]; then
     old="$(xdg-mime query default application/pdf || true)"
     xdg-mime default dev.leafstack.Leafstack.desktop application/pdf
-    echo "PDF ouverts avec Leafstack. Pour revenir en arrière :"
-    echo "  xdg-mime default ${old:-<aucun>} application/pdf"
+    say "PDFs now open with Leafstack. To go back:" "PDF ouverts avec Leafstack. Pour revenir en arrière :"
+    echo "  xdg-mime default ${old:-<none>} application/pdf"
 fi

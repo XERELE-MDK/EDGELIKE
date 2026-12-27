@@ -1,4 +1,5 @@
 //! Couleurs choisies par l'utilisateur : fond, onglet actif, surligneur, groupes.
+use crate::lang::tr;
 use crate::app::App;
 use gtk4::{gdk, gio, glib, prelude::*};
 use std::rc::Rc;
@@ -119,7 +120,7 @@ pub fn swatches(
     }
     let more = gtk4::Button::builder()
         .icon_name("leafstack-plus-symbolic")
-        .tooltip_text("Autre couleur…")
+        .tooltip_text(tr("Another colour…", "Autre couleur…"))
         .has_frame(false)
         .css_classes(["mini"])
         .build();
@@ -128,7 +129,7 @@ pub fn swatches(
         // Un menu resté ouvert avalerait le premier clic dans la fenêtre de choix.
         let pop = b.ancestor(gtk4::Popover::static_type()).and_downcast::<gtk4::Popover>();
         pop.inspect(|p| p.popdown());
-        let dialog = gtk4::ColorDialog::builder().title("Choisir une couleur").with_alpha(false).build();
+        let dialog = gtk4::ColorDialog::builder().title(tr("Choose a colour", "Choisir une couleur")).with_alpha(false).build();
         let start = rgba(current.unwrap_or(0x808080), 1.0);
         let f = pick.clone();
         dialog.choose_rgba(win.upgrade().as_ref(), Some(&start), gio::Cancellable::NONE, move |r| {
@@ -212,11 +213,11 @@ fn fill(app: &Rc<App>, content: &gtk4::Box) {
     };
     let title = |t: &str| content.append(&gtk4::Label::builder().label(t).xalign(0.0).build());
     let text = |t: &str| gtk4::Button::builder().label(t).halign(gtk4::Align::Start).build();
-    title("Surligneur");
+    title(tr("Highlighter", "Surligneur"));
     content.append(&swatches(&app.win, &MARKERS, Some(now.marker), change(|c, v| c.marker = v)));
-    title("Onglet actif");
+    title(tr("Active tab", "Onglet actif"));
     content.append(&swatches(&app.win, &ACCENTS, Some(now.accent), change(|c, v| c.accent = v)));
-    title("Fenêtre et barres");
+    title(tr("Window and bars", "Fenêtre et barres"));
     content.append(&swatches(
         &app.win,
         &BACKGROUNDS,
@@ -224,12 +225,12 @@ fn fill(app: &Rc<App>, content: &gtk4::Box) {
         change(|c, v| c.background = Some(v)),
     ));
     if now.background.is_some() {
-        let b = text("Fond du thème du système");
+        let b = text(tr("Use the system theme", "Fond du thème du système"));
         let f = change(|c, _| c.background = None);
         b.connect_clicked(move |_| f(0));
         content.append(&b);
     }
-    title("Fond derrière les PDF");
+    title(tr("Behind the pages", "Fond derrière les PDF"));
     content.append(&swatches(
         &app.win,
         &READERS,
@@ -237,13 +238,13 @@ fn fill(app: &Rc<App>, content: &gtk4::Box) {
         change(|c, v| c.reader = Some(v)),
     ));
     if now.reader.is_some() {
-        let b = text("Comme la fenêtre");
+        let b = text(tr("Same as the window", "Comme la fenêtre"));
         let f = change(|c, _| c.reader = None);
         b.connect_clicked(move |_| f(0));
         content.append(&b);
     }
     if now != Colors::default() {
-        let b = text("Tout remettre par défaut");
+        let b = text(tr("Reset everything", "Tout remettre par défaut"));
         let f = change(|c, _| *c = Colors::default());
         b.connect_clicked(move |_| f(0));
         content.append(&b);

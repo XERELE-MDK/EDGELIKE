@@ -1,4 +1,5 @@
 //! Table des matières du PDF actif, dépliable.
+use crate::lang::tr;
 use crate::app::App;
 use crate::view::PageView;
 use gtk4::{glib, prelude::*};
@@ -21,7 +22,7 @@ pub struct Toc {
 impl Toc {
     pub fn new() -> Self {
         let title = gtk4::Label::builder()
-            .label("Table des matières")
+            .label(tr("Table of contents", "Table des matières"))
             .xalign(0.0)
             .hexpand(true)
             .css_classes(["heading"])
@@ -48,7 +49,7 @@ impl Toc {
         root.append(&scroll);
         let button = gtk4::ToggleButton::builder()
             .icon_name("leafstack-toc-symbolic")
-            .tooltip_text("Table des matières (Ctrl+M)")
+            .tooltip_text(tr("Table of contents (Ctrl+M)", "Table des matières (Ctrl+M)"))
             .has_frame(false)
             .build();
         button.bind_property("active", &root, "visible").sync_create().build();
@@ -122,7 +123,7 @@ impl Toc {
         }
         let items = self.items.borrow().clone();
         if items.is_empty() {
-            let none = gtk4::Label::builder().label("Ce PDF n'a pas de table des matières.").wrap(true);
+            let none = gtk4::Label::builder().label(tr("This PDF has no table of contents.", "Ce PDF n'a pas de table des matières.")).wrap(true);
             self.list.append(&none.build());
         }
         let open = self.open.borrow();

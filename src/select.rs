@@ -1,4 +1,5 @@
 //! Souris et clavier dans la page : sélection de texte, barre d'actions, liens.
+use crate::lang::{tr, trf};
 use crate::colors::{self, MARKERS};
 use crate::engine::{Link, Selection, Unit};
 use crate::view::{PageView, new_id};
@@ -211,7 +212,7 @@ impl PageView {
         }
         self.imp().stroke.replace(None);
         if none {
-            return Some("aucun texte à cet endroit".into());
+            return Some(tr("no text here", "aucun texte à cet endroit").into());
         }
         if self.imp().tool.get() == Tool::Marker {
             self.highlight_selection(self.imp().marker.get());
@@ -260,7 +261,7 @@ impl PageView {
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let copy = gtk4::Button::builder()
             .icon_name("leafstack-copy-symbolic")
-            .tooltip_text("Copier (Ctrl+C)")
+            .tooltip_text(tr("Copy (Ctrl+C)", "Copier (Ctrl+C)"))
             .has_frame(false)
             .build();
         let v = self.downgrade();
@@ -273,7 +274,7 @@ impl PageView {
         row.append(&copy);
         let find = gtk4::Button::builder()
             .icon_name("leafstack-search-symbolic")
-            .tooltip_text("Rechercher dans ce PDF")
+            .tooltip_text(tr("Search in this PDF", "Rechercher dans ce PDF"))
             .has_frame(false)
             .build();
         let v = self.downgrade();
@@ -291,7 +292,7 @@ impl PageView {
         let mine = self.imp().marker.get();
         for rgb in std::iter::once(mine).chain(MARKERS.into_iter().filter(|c| *c != mine)) {
             let b = colors::swatch(rgb, false);
-            b.set_tooltip_text(Some("Surligner"));
+            b.set_tooltip_text(Some(tr("Highlight", "Surligner")));
             let v = self.downgrade();
             b.connect_clicked(move |_| {
                 v.upgrade().inspect(|v| v.highlight_selection(rgb));
@@ -362,7 +363,7 @@ impl PageView {
         }
         // Montrer où mène le lien avant de cliquer.
         let tip = link.map(|l| {
-            if l.uri.is_empty() { format!("Aller à la page {}", l.page + 1) } else { l.uri }
+            if l.uri.is_empty() { trf!("Go to page {}", "Aller à la page {}", l.page + 1) } else { l.uri }
         });
         if self.tooltip_text().as_deref() != tip.as_deref() {
             self.set_tooltip_text(tip.as_deref());
@@ -379,7 +380,7 @@ impl PageView {
             let win = self.root().and_downcast::<gtk4::Window>();
             gtk4::UriLauncher::new(&l.uri).launch(win.as_ref(), gtk4::gio::Cancellable::NONE, |r| {
                 if let Err(e) = r {
-                    eprintln!("lien non ouvert : {e}");
+                    eprintln!("{}", trf!("link not opened: {e}", "lien non ouvert : {e}"));
                 }
             });
         }
