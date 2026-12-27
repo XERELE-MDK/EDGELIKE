@@ -1,0 +1,25 @@
+name: Idea
+description: Suggest a feature or an interface improvement
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options:
+        - A feature
+        - The interface
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The need matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Leafstack help?
+      description: For the interface, a sketch or a screenshot of another program is welcome.

@@ -36,7 +36,7 @@ A lightweight native PDF reader for Linux, built to replace Microsoft Edge for r
 
 ## Install
 
-On Arch Linux, a `PKGBUILD` is provided:
+On Arch Linux, install the package from the [latest release](https://github.com/XERELE-MDK/Leafstack/releases/latest) with `sudo pacman -U`, or build it yourself:
 
 ```bash
 git clone https://github.com/XERELE-MDK/Leafstack.git && cd Leafstack/packaging/aur && makepkg -si
@@ -84,6 +84,10 @@ Remove `--dry-run` to import.
 | `F11` | Full screen |
 
 Drag over text to select it, double-click for a word, triple-click for a line. Right-click an annotation to remove it.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and find your way in the code.
 
 ## License
 

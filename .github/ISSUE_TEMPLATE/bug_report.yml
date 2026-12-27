@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead? A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a PDF
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution, desktop or compositor, and how you installed Leafstack
+      placeholder: Arch Linux, Hyprland 0.57, package from the 0.1.0 release
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Terminal output
+      description: Start `leafstack` from a terminal and paste what it prints. Remove private file names.
+      render: text
+  - type: checkboxes
+    id: file
+    attributes:
+      label: Your files
+      options:
+        - label: A PDF was damaged or an annotation was lost
