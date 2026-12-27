@@ -22,7 +22,7 @@ import urllib.parse
 from collections import defaultdict
 from pathlib import Path
 
-# Couleurs de groupe d'Edge -> indices de PALETTE (src/sidebar.rs).
+# Couleurs de groupe d'Edge -> indices de GROUPS (src/colors.rs).
 COLORS = {0: 7, 1: 3, 2: 2, 3: 8, 4: 9, 5: 0, 6: 10, 7: 1, 8: 5}
 
 
