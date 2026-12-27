@@ -275,9 +275,10 @@ def main():
     args = ap.parse_args()
 
     found = collect(args.profil)
-    exe = Path.home() / ".local/bin/leafstack"
-    if not exe.exists():
-        exe = Path(__file__).resolve().parent.parent / "target/release/leafstack"
+    # Installé pour l'utilisateur, par un paquet, ou seulement compilé.
+    places = [Path.home() / ".local/bin/leafstack", Path(shutil.which("leafstack") or "/usr/bin/leafstack"),
+              Path(__file__).resolve().parent.parent / "target/release/leafstack"]
+    exe = next((p for p in places if p.exists()), places[-1])
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "leafstack"
     if not args.essai:
         running = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "leafstack"], capture_output=True)

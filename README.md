@@ -36,6 +36,14 @@ A lightweight native PDF reader for Linux, built to replace Microsoft Edge for r
 
 ## Install
 
+On Arch Linux, a `PKGBUILD` is provided:
+
+```bash
+git clone https://github.com/XERELE-MDK/Leafstack.git && cd Leafstack/packaging/aur && makepkg -si
+```
+
+### From source
+
 Requirements: a recent Rust toolchain, GTK 4.14 or later, GLib development tools (`glib-compile-resources`), SQLite, and a C/C++ compiler with Clang (to build MuPDF).
 
 ```bash
